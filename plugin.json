@@ -1,0 +1,101 @@
+{
+  "id": "qoder-cli-models",
+  "name": "Qoder CLI",
+  "version": "0.1.1",
+  "apiVersion": 1,
+  "type": "model-service",
+  "wires": ["qoder-cli"],
+  "description": {
+    "zh-CN": "用本机已登录的 qodercli（国际）或 qoderclicn（中国），经官方 Agent SDK 做单步推理。Pi 持有 agent loop、工具、skills 和 MCP；Qoder 只返回正文或一次 tool_call。两个版本各用各的 daemon 和登录。不走私有 /algo 接口，也不在控制台里做设备码登录。",
+    "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login. Pi owns the agent loop, tools, skills, and MCP; Qoder returns text or a single tool_call. Each edition has its own daemon and login. No private /algo wire and no console device login."
+  },
+  "changelog": [
+    {
+      "version": "0.1.1",
+      "date": "2026-11-25",
+      "notes": {
+        "zh-CN": "- 中国版和国际版分开。预设 qoder-cli 使用 qodercli（~/.qoder），预设 qoder-cli-cn 使用 qoderclicn（~/.qoder-cn）。各起一个 daemon，各用各的 `login`。\n- 可执行文件可分别用 cliPath / cliPathCn，或环境变量 QODERCLI_PATH / QODERCLICN_PATH 覆盖。\n- 不收 OCR 凭证。连接只启用供应商，登录始终是本机 CLI 的那一个账号。\n- OCR 会话绑定 Qoder 会话 UUID 并落盘。能续上时只送新的 user 文本；续不上时用本次请求里的对话记录播种。同一轮的并行工具调用一次交回。\n- 额度读取本机 CLI 登录。控制台一条 cli-login 配对。",
+        "en-US": "- China and international are separate. Preset qoder-cli launches qodercli (~/.qoder); preset qoder-cli-cn launches qoderclicn (~/.qoder-cn). Each gets its own daemon and its own `login`.\n- Override the executables with cliPath / cliPathCn, or with QODERCLI_PATH / QODERCLICN_PATH.\n- No OCR credential. Connect only enables the provider; login stays the one account on this machine's CLI.\n- An OCR session binds a Qoder session UUID on disk. A resume sends only the new user text; a resume the CLI rejects is seeded from the transcript on that request. Parallel tool calls in one model turn are returned together.\n- Quota reads the machine CLI login. The console shows one cli-login pair."
+      }
+    },
+    {
+      "version": "0.1.0",
+      "date": "2026-11-25",
+      "notes": {
+        "zh-CN": "- 出站插件 qoder-cli-models（wire `qoder-cli`），与 qoder-models 可同时安装。\n- 一个网关进程、多个 Pi 会话。每个 OCR session 对应一个 Qoder 会话，之后只送增量（下一条 user 或 tool result）。\n- 鉴权只复用本机 CLI 登录（`qodercliAuth()`）。未登录时原样抛出 CLI 的失败。\n- 关闭 Qoder 内置工具和 skills，只挂 Pi 声明的进程内 MCP 工具。工具在 handler 里挂起，把 tool_call 交回 Pi 执行。",
+        "en-US": "- Outbound plugin qoder-cli-models (wire `qoder-cli`), installable beside qoder-models.\n- One gateway process and many Pi sessions. Each OCR session maps to one Qoder session, and later requests send the delta (the next user text or the tool result).\n- Auth reuses the machine CLI login (`qodercliAuth()`). A missing login surfaces the CLI's own failure.\n- Qoder built-in tools and skills stay off. Only Pi's schemas are mounted as in-process MCP tools. Each tool handler parks until Pi executes the call and posts the result."
+      }
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "cliPath",
+      "type": "string",
+      "title": {
+        "zh-CN": "qodercli 可执行文件",
+        "en-US": "qodercli executable"
+      },
+      "desc": {
+        "zh-CN": "国际版 qodercli。留空则用 QODERCLI_PATH，否则用 ~/.qoder/bin/qodercli 下已安装的 CLI。这个 daemon 启动后要重启网关才会换路径。",
+        "en-US": "International qodercli. Empty uses QODERCLI_PATH, then the CLI installed under ~/.qoder/bin/qodercli. Changing the path needs a gateway restart after that daemon has started."
+      }
+    },
+    {
+      "key": "cliPathCn",
+      "type": "string",
+      "title": {
+        "zh-CN": "qoderclicn 可执行文件",
+        "en-US": "qoderclicn executable"
+      },
+      "desc": {
+        "zh-CN": "中国版 qoderclicn。留空则用 QODERCLICN_PATH，否则用 ~/.qoder-cn/bin/qoderclicn 下已安装的 CLI。找不到时不会退回国际版。",
+        "en-US": "China qoderclicn. Empty uses QODERCLICN_PATH, then the CLI installed under ~/.qoder-cn/bin/qoderclicn. A missing binary does not fall back to the international CLI."
+      }
+    },
+    {
+      "key": "cwd",
+      "type": "string",
+      "title": {
+        "zh-CN": "Qoder 工作目录",
+        "en-US": "Qoder working directory"
+      },
+      "desc": {
+        "zh-CN": "传给 qodercli / qoderclicn 的 cwd。留空则用网关进程的当前目录。Pi 的工具不在这个目录里执行。",
+        "en-US": "cwd passed to qodercli / qoderclicn. Empty uses the gateway process's current directory. Pi's tools do not run here."
+      }
+    }
+  ],
+  "presets": [
+    {
+      "presetId": "qoder-cli",
+      "providerId": "qoder-cli",
+      "displayName": {
+        "zh-CN": "Qoder CLI（国际）",
+        "en-US": "Qoder CLI (International)"
+      },
+      "protocol": "qoder-cli",
+      "baseUrl": "http://127.0.0.1",
+      "description": "local qodercli via the official Agent SDK — baseUrl is not dialed",
+      "keyHint": {
+        "zh-CN": "先执行 qodercli login",
+        "en-US": "Run qodercli login"
+      }
+    },
+    {
+      "presetId": "qoder-cli-cn",
+      "providerId": "qoder-cli-cn",
+      "displayName": {
+        "zh-CN": "Qoder CLI（中国）",
+        "en-US": "Qoder CLI (China)"
+      },
+      "protocol": "qoder-cli",
+      "baseUrl": "http://127.0.0.1",
+      "description": "local qoderclicn via the official Agent SDK — baseUrl is not dialed",
+      "keyHint": {
+        "zh-CN": "先执行 qoderclicn login",
+        "en-US": "Run qoderclicn login"
+      }
+    }
+  ],
+  "logo": "logo.svg"
+}

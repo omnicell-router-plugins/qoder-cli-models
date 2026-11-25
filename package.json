@@ -1,0 +1,10 @@
+{
+  "name": "qoder-cli-models",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@qoder-ai/qoder-agent-sdk": "1.0.61",
+    "zod": "^3.25.76"
+  }
+}
