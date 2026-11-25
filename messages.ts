@@ -99,7 +99,7 @@ export function decideTurn(messages: ChatMessage[], pendingIds: readonly string[
       pending.delete(message.tool_call_id);
     }
     if (results.length === 0) {
-      return { type: 'error', message: 'Qoder is waiting for Pi tool results; this request has none of them' };
+      return { type: 'error', message: 'Qoder is waiting for tool results; this request has none of them' };
     }
     if (pending.size > 0) {
       return { type: 'error', message: `missing tool results: ${[...pending].join(', ')}` };
@@ -165,7 +165,7 @@ export function partialDelta(event: unknown): StepDelta | null {
   return null;
 }
 
-/** Assistant message content → the text Pi should see and the tool_use blocks, in order. */
+/** Assistant message content → the text the client should see and the tool_use blocks, in order. */
 export function readAssistantContent(content: unknown): {
   text: string;
   tools: { id: string; name: string; input: unknown }[];

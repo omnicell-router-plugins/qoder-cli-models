@@ -37,15 +37,15 @@ export interface ToolHandlerResult {
  * Pairs model `tool_use` blocks with the in-process MCP handlers the CLI
  * invokes for them. The CLI asks for those handlers one at a time and will
  * not ask for the next until the previous promise resolves, so the step is
- * handed to Pi as soon as the turn's tool list is closed. A result that
- * arrives before its handler is stored and resolved when the handler enters.
- * A CLI builtin in the same batch is not handed to Pi and does not borrow
- * another tool's handler.
+ * handed to the calling harness as soon as the turn's tool list is closed. A
+ * result that arrives before its handler is stored and resolved when the
+ * handler enters. A CLI builtin in the same batch is not handed to the client
+ * and does not borrow another tool's handler.
  */
 export class ToolLatch {
   private slots: Slot[] = [];
   private text: string | null = null;
-  /** Bare tool names Pi declared. Null means every armed call is Pi's. */
+  /** Tool names the calling harness declared. Null means every armed call is the client's. */
   private owned: Set<string> | null = null;
   private open = false;
   private unmatched: ParkedHandler[] = [];
@@ -55,13 +55,13 @@ export class ToolLatch {
     this.ready = cb;
   }
 
-  /** True while a Pi-owned tool_use has been announced and not handed over yet. */
+  /** True while a client tool_use has been announced and not handed over yet. */
   isWaitingForHandlers(): boolean {
     return this.slots.some((slot) => !slot.delivered && this.isOwned(slot.name));
   }
 
   /**
-   * The CLI finished a tool_use without entering our handler. A Pi-owned call
+   * The CLI finished a tool_use without entering our handler. A client call
    * stays armed. A builtin-only batch is dropped so the assistant text can be
    * the step. Returns false when a delivered call or a waiting handler must
    * be kept.
@@ -109,7 +109,7 @@ export class ToolLatch {
     this.release();
   }
 
-  /** Entered by the SDK `tool()` handler. Resolves when Pi's result is stored. */
+  /** Entered by the SDK `tool()` handler. Resolves when the client's result is stored. */
   call(name: string): Promise<ToolHandlerResult> {
     return new Promise((resolve) => {
       const slot = this.slots.find((item) =>
@@ -144,7 +144,7 @@ export class ToolLatch {
     slot.result = result;
   }
 
-  /** Handlers that have not been handed to Pi yet. Already-delivered calls stay. */
+  /** Handlers that have not been handed to the client yet. Already-delivered calls stay. */
   failUnarmed(err: Error): void {
     const failed = this.unmatched.splice(0);
     this.slots = this.slots.filter((slot) => slot.delivered);
@@ -193,7 +193,7 @@ export class ToolLatch {
       text,
       calls: fresh.map((slot) => ({
         id: slot.id,
-        name: slot.handlerName || clientName(slot.name),
+        name: slot.handlerName || clientName(slot.name, this.owned),
         arguments: argsJson(slot.input),
       })),
     });
@@ -201,7 +201,7 @@ export class ToolLatch {
 
   private isOwned(name: string): boolean {
     if (!this.owned) return true;
-    return this.owned.has(name) || this.owned.has(tail(name));
+    return [...this.owned].some((declared) => namesMatch(name, declared));
   }
 }
 
@@ -211,16 +211,25 @@ function errorResult(err: Error): ToolHandlerResult {
 
 function namesMatch(expected: string, handler: string): boolean {
   if (expected === handler) return true;
-  return tail(expected) === handler || tail(handler) === expected;
+  const left = stripMcpServer(expected);
+  const right = stripMcpServer(handler);
+  return left === handler || right === expected || left === right;
 }
 
-function tail(name: string): string {
+/** Drop one CLI server prefix (`mcp__<server>__`). The rest of the name is the harness tool, even when that name itself contains `__`. */
+function stripMcpServer(name: string): string {
   const parts = name.split('__');
-  return parts[parts.length - 1] || name;
+  if (parts.length >= 3 && parts[0] === 'mcp') return parts.slice(2).join('__');
+  return name;
 }
 
-function clientName(name: string): string {
-  return tail(name);
+function clientName(name: string, owned: Set<string> | null): string {
+  if (owned) {
+    for (const declared of owned) {
+      if (namesMatch(name, declared)) return declared;
+    }
+  }
+  return stripMcpServer(name);
 }
 
 function argsJson(input: unknown): string {

@@ -69,7 +69,7 @@ export class SessionHub {
       this.slots.delete(key);
       slot = undefined;
       if (pending.length > 0) {
-        throw new BridgeInputError('Pi tool definitions changed while Qoder was waiting for tool results; retry the user turn');
+        throw new BridgeInputError('tool definitions changed while Qoder was waiting for tool results; retry the user turn');
       }
     }
 

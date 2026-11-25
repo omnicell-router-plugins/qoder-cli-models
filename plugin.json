@@ -1,15 +1,23 @@
 {
   "id": "qoder-cli-models",
   "name": "Qoder CLI",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "apiVersion": 1,
   "type": "model-service",
   "wires": ["qoder-cli"],
   "description": {
-    "zh-CN": "用本机已登录的 qodercli（国际）或 qoderclicn（中国），经官方 Agent SDK 做单步推理。Pi 持有 agent loop、工具、skills 和 MCP；Qoder 只返回正文或一次 tool_call。两个版本各用各的 daemon 和登录。不走私有 /algo 接口，也不在控制台里做设备码登录。",
-    "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login. Pi owns the agent loop, tools, skills, and MCP; Qoder returns text or a single tool_call. Each edition has its own daemon and login. No private /algo wire and no console device login."
+    "zh-CN": "用本机已登录的 qodercli（国际）或 qoderclicn（中国），经官方 Agent SDK 做单步推理。调用 OCR 的 harness（Claude Code、Codex、Cursor、OpenCode、Pi 等）持有 agent loop、工具、skills 和 MCP；Qoder 只返回正文或 tool_call，工具名按调用方的声明原样交回。两个版本各用各的 daemon 和登录。不走私有 /algo 接口，也不在控制台里做设备码登录。",
+    "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire and no console device login."
   },
   "changelog": [
+    {
+      "version": "0.1.2",
+      "date": "2026-11-25",
+      "notes": {
+        "zh-CN": "- 不绑定某一个 harness。任何已经接入 OCR 的客户端都走同一条对话协议。工具名按调用方声明的原样交回，包括名字里带 `__` 的 MCP 工具。",
+        "en-US": "- Not tied to one harness. Every client OCR already routes uses the same chat contract. Tool names are returned as declared, including MCP tools whose names contain `__`."
+      }
+    },
     {
       "version": "0.1.1",
       "date": "2026-11-25",
@@ -60,8 +68,8 @@
         "en-US": "Qoder working directory"
       },
       "desc": {
-        "zh-CN": "传给 qodercli / qoderclicn 的 cwd。留空则用网关进程的当前目录。Pi 的工具不在这个目录里执行。",
-        "en-US": "cwd passed to qodercli / qoderclicn. Empty uses the gateway process's current directory. Pi's tools do not run here."
+        "zh-CN": "传给 qodercli / qoderclicn 的 cwd。留空则用网关进程的当前目录。调用方的工具不在这个目录里执行。",
+        "en-US": "cwd passed to qodercli / qoderclicn. Empty uses the gateway process's current directory. The calling harness does not run its tools here."
       }
     }
   ],

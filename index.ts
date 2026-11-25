@@ -8,9 +8,10 @@ import { ensureDaemon, listDaemonModels, sdkOpener } from './runtime.js';
 import { SessionMap, sessionMapPath } from './session-map.js';
 
 /**
- * Outbound model service. Pi is the agent loop. This plugin opens one
- * Qoder session per OCR session and returns either assistant text or the
- * tool call Pi should run. International uses `qodercli`; China uses `qoderclicn`.
+ * Outbound model service. The calling harness is the agent loop. This plugin
+ * opens one Qoder session per OCR session and returns either assistant text
+ * or the tool call that harness should run. International uses `qodercli`;
+ * China uses `qoderclicn`.
  * Each binary keeps its own daemon and its own login.
  */
 export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {

@@ -8,7 +8,10 @@ import { assistantStop, ToolBatch } from './tool-batch.js';
 import type { BridgeModelInfo } from './catalog.js';
 import type { BridgeSession, BridgeStep, OpenSpec, SessionOpener, StepDelta, ToolResultInput } from './session.js';
 
-const PLUGIN_VERSION = '0.1.1';
+const PLUGIN_VERSION = '0.1.2';
+
+/** In-process MCP server that carries the calling harness's tools. The name is not a client. */
+const CLIENT_MCP = 'client';
 
 /**
  * Built-in names the SDK's tool-input types correspond to. `tools: []` is
@@ -22,8 +25,9 @@ const BUILTIN_TOOLS = [
   'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList', 'TaskStop',
   'ExitPlanMode', 'AskUserQuestion', 'AskUserQuestionAsync', 'Sleep',
   'Config', 'EnterWorktree', 'ExitWorktree', 'ListMcpResources', 'ReadMcpResource', 'Skill',
-  // These dispatch through the CLI's own MCP registry. Pi's tools live in the
-  // in-process server and are not visible to them, so a call here never reaches Pi.
+  // These dispatch through the CLI's own MCP registry. The harness tools live
+  // in the in-process server and are not visible to them, so a call here never
+  // reaches the client.
   'mcp_list', 'mcp_call', 'mcp_get',
 ];
 
@@ -126,8 +130,8 @@ class SdkBridgeSession implements BridgeSession {
         includePartialMessages: true,
         ...(spec.resume ? { resume: spec.resume } : {}),
         mcpServers: {
-          pi: createSdkMcpServer({
-            name: 'pi',
+          [CLIENT_MCP]: createSdkMcpServer({
+            name: CLIENT_MCP,
             version: PLUGIN_VERSION,
             tools: spec.tools.map((item) =>
               tool(
@@ -182,7 +186,7 @@ class SdkBridgeSession implements BridgeSession {
     void this.q.interrupt().catch(() => undefined);
     const err = new Error('qoder-cli interrupted the in-flight step');
     this.cancelWait(err);
-    // A tool batch that lost the race with the timeout was never returned to Pi.
+    // A tool batch that lost the race with the timeout was never returned to the client.
     this.latch.failParked(err);
   }
 
@@ -271,8 +275,8 @@ class SdkBridgeSession implements BridgeSession {
     // batch before deciding whether the text is the step.
     this.armClosed(this.batch.take());
     // A builtin the deny list missed (mcp_list) is executed by the CLI itself.
-    // No Pi handler enters, so the final assistant text is the step. A call
-    // already handed to Pi stays parked until its result comes back.
+    // No client handler enters, so the final assistant text is the step. A call
+    // already handed to the harness stays parked until its result comes back.
     if (this.latch.pendingIds().length > 0) return;
     if (!this.latch.abandonUnstarted()) return;
     const fallback = typeof message.result === 'string' ? message.result : '';

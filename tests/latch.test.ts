@@ -43,7 +43,16 @@ describe('ToolLatch', () => {
     assert.equal(seen[0]?.calls[0]?.arguments, '{"text":"bridge-ok"}');
   });
 
-  it('hands every Pi call over before the CLI invokes the handlers', async () => {
+  it('returns a harness MCP tool name intact, including its own __ segments', () => {
+    const latch = new ToolLatch();
+    const seen: string[] = [];
+    latch.onReady((step) => { seen.push(...step.calls.map((call) => call.name)); });
+    const declared = 'mcp__github__create_issue';
+    latch.arm([{ id: 'call_1', name: `mcp__client__${declared}`, input: { title: 'x' } }], null, new Set([declared]));
+    assert.deepEqual(seen, [declared]);
+  });
+
+  it('hands every client call over before the CLI invokes the handlers', async () => {
     const latch = new ToolLatch();
     const seen: { calls: { id: string; name: string }[] }[] = [];
     latch.onReady((step) => { seen.push(step); });
@@ -75,7 +84,7 @@ describe('ToolLatch', () => {
     assert.deepEqual(seen, [['call_read'], ['call_ls']]);
   });
 
-  it('keeps a Pi result that arrives before its handler and does not drop the call', async () => {
+  it('keeps a client result that arrives before its handler and does not drop the call', async () => {
     const latch = new ToolLatch();
     latch.arm([{ id: 'call_read', name: 'mcp__pi__read', input: {} }], null, new Set(['read']));
     assert.equal(latch.abandonUnstarted(), false);
@@ -117,12 +126,12 @@ describe('ToolLatch', () => {
     assert.equal((await pending).content[0]?.text, 'ok');
   });
 
-  it('rejects a settle for an id Pi was not given', () => {
+  it('rejects a settle for an id the client was not given', () => {
     const latch = new ToolLatch();
     assert.throws(() => latch.settle('nope', 'x', false), BridgeInputError);
   });
 
-  it('fails handlers that have not been handed to Pi and leaves nothing pending', async () => {
+  it('fails handlers that have not been handed to the client and leaves nothing pending', async () => {
     const latch = new ToolLatch();
     const pending = latch.call('bash');
     latch.failUnarmed(new Error('interrupted'));

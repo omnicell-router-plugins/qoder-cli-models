@@ -1,7 +1,7 @@
 import type { Usage } from '../../backend/src/types/openai.js';
 import type { BridgeRegion } from './cli-path.js';
 
-/** One Pi tool schema, already flattened off the chat `tools` array. */
+/** One harness tool schema, already flattened off the chat `tools` array. */
 export interface BridgeTool {
   name: string;
   description?: string;
@@ -14,7 +14,7 @@ export interface StepDelta {
   text: string;
 }
 
-/** What one Qoder step hands back to Pi. */
+/** What one Qoder step hands back to the calling harness. */
 export type BridgeStep =
   | { kind: 'text'; text: string; usage?: Usage }
   | { kind: 'tools'; text: string | null; calls: BridgeToolCall[] };
@@ -42,7 +42,7 @@ export interface BridgeSession {
   setDeltaListener(listener: ((delta: StepDelta) => void) | null): void;
   pushUser(text: string): Promise<BridgeStep>;
   settleTools(results: ToolResultInput[]): Promise<BridgeStep>;
-  /** Drop the in-flight model wait. Parked tool handlers stay open for Pi. */
+  /** Drop the in-flight model wait. Parked tool handlers stay open for the client. */
   interrupt(): void;
   close(): Promise<void>;
 }
