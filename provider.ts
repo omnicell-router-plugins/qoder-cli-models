@@ -15,11 +15,11 @@ const STEP_URL = 'http://127.0.0.1/qoder-cli/step';
 export function createBridgeProvider(host: ModelServicePluginHost, hub: SessionHub): ChatPluginProvider {
   return {
     name: 'qoder-cli',
-    createCompletion: (request, model, ctx) => complete(host, hub, request, model, ctx),
-    createStream: async (request, model, ctx) => streamLive(
+    createCompletion: (request, model, ctx, _credential, sessionId) => complete(host, hub, request, model, ctx, sessionId),
+    createStream: async (request, model, ctx, _credential, sessionId) => streamLive(
       request.model || model.upstreamModel,
       request.stream_options?.include_usage === true,
-      (emit) => complete(host, hub, request, model, ctx, emit),
+      (emit) => complete(host, hub, request, model, ctx, sessionId, emit),
     ),
   };
 }
@@ -30,12 +30,13 @@ async function complete(
   request: ChatCompletionRequest,
   model: ModelRegistration,
   ctx?: UpstreamEventContext,
+  sessionId?: string,
   onDelta?: (delta: StepDelta) => void,
 ): Promise<ChatCompletionResponse> {
-  const sessionId = ctx?.sessionId?.trim() ?? '';
+  const id = sessionId?.trim() ?? '';
   const upstream = model.upstreamModel;
   const requestBody = JSON.stringify({
-    sessionId,
+    sessionId: id,
     model: upstream,
     messages: request.messages.length,
     tools: request.tools?.length ?? 0,
@@ -48,7 +49,7 @@ async function complete(
     model: upstream,
   });
   try {
-    const step = await hub.handle(sessionId, request.messages, request.tools, upstream, onDelta);
+    const step = await hub.handle(id, request.messages, request.tools, upstream, onDelta);
     const completion = completionFromStep(request.model || upstream, step);
     host.upstream.responseOnce(ctx, {
       exchangeId,

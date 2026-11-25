@@ -8,7 +8,7 @@ import { assistantStop, ToolBatch } from './tool-batch.js';
 import type { BridgeModelInfo } from './catalog.js';
 import type { BridgeSession, BridgeStep, OpenSpec, SessionOpener, StepDelta, ToolResultInput } from './session.js';
 
-const PLUGIN_VERSION = '0.1.2';
+const PLUGIN_VERSION = '0.1.3';
 
 /** In-process MCP server that carries the calling harness's tools. The name is not a client. */
 const CLIENT_MCP = 'client';

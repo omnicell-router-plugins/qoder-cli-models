@@ -1,7 +1,7 @@
 {
   "id": "qoder-cli-models",
   "name": "Qoder CLI",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "apiVersion": 1,
   "type": "model-service",
   "wires": ["qoder-cli"],
@@ -10,6 +10,14 @@
     "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire and no console device login."
   },
   "changelog": [
+    {
+      "version": "0.1.3",
+      "date": "2026-11-25",
+      "notes": {
+        "zh-CN": "- OCR 会话号来自网关准入时解析的结果，不再从请求捕捉上下文读取。捕捉关闭时会话仍然有效。",
+        "en-US": "- The OCR session id is the one admission resolved. It is no longer read from the request-capture context, so a session still binds when capture is off."
+      }
+    },
     {
       "version": "0.1.2",
       "date": "2026-11-25",
