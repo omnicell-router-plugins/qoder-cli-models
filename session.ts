@@ -1,6 +1,23 @@
 import type { Usage } from '../../backend/src/types/openai.js';
 import type { BridgeRegion } from './cli-path.js';
 
+/** One image source the Qoder SDK accepts on a user message (Claude-compatible). */
+export type BridgeImageSource =
+  | { type: 'base64'; media_type: string; data: string }
+  | { type: 'url'; url: string };
+
+/**
+ * One content block of a user turn. The SDK forwards these verbatim to
+ * qodercli, whose user input accepts text and image blocks. Every other block
+ * type is refused at the boundary instead of being dropped.
+ */
+export type BridgeBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; source: BridgeImageSource };
+
+/** A user turn: plain text (legacy call sites) or ordered text/image blocks. */
+export type BridgeContent = string | BridgeBlock[];
+
 /** One harness tool schema, already flattened off the chat `tools` array. */
 export interface BridgeTool {
   name: string;
@@ -40,7 +57,7 @@ export interface BridgeSession {
   pendingIds(): string[];
   /** Receives partial text while the current step is running. `null` detaches it. */
   setDeltaListener(listener: ((delta: StepDelta) => void) | null): void;
-  pushUser(text: string): Promise<BridgeStep>;
+  pushUser(content: BridgeContent): Promise<BridgeStep>;
   settleTools(results: ToolResultInput[]): Promise<BridgeStep>;
   /** Drop the in-flight model wait. Parked tool handlers stay open for the client. */
   interrupt(): void;
@@ -54,7 +71,7 @@ export interface OpenSpec {
   cwd: string;
   region: BridgeRegion;
   cliPath?: string;
-  firstUser: string;
+  firstUser: BridgeContent;
   /** Qoder session UUID to continue. Absent on the first open of an OCR session. */
   resume?: string;
   /** Called once when the SDK stamps this query with its Qoder session UUID. */

@@ -1,15 +1,41 @@
 {
   "id": "qoder-cli-models",
   "name": "Qoder CLI",
-  "version": "0.1.3",
+  "version": "0.1.6",
   "apiVersion": 1,
   "type": "model-service",
-  "wires": ["qoder-cli"],
+  "wires": [
+    "qoder-cli"
+  ],
   "description": {
     "zh-CN": "用本机已登录的 qodercli（国际）或 qoderclicn（中国），经官方 Agent SDK 做单步推理。调用 OCR 的 harness（Claude Code、Codex、Cursor、OpenCode、Pi 等）持有 agent loop、工具、skills 和 MCP；Qoder 只返回正文或 tool_call，工具名按调用方的声明原样交回。两个版本各用各的 daemon 和登录。不走私有 /algo 接口，也不在控制台里做设备码登录。",
     "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire and no console device login."
   },
   "changelog": [
+    {
+      "version": "0.1.6",
+      "date": "2026-11-28",
+      "notes": {
+        "zh-CN": "- 用户轮的图像不再被拒绝：`image_url`（base64 data URL 或 http(s) 链接）会转成 SDK 的 image 内容块，随本轮用户消息一起发给 qodercli。纯文本轮仍走普通字符串，日志与旧路径不变。\n- 不支持的 part（audio/video/pdf 等）仍然显式报错，不静默丢弃。\n- 修复 catalog 与执行层自相矛盾：目录已声明 `attachment`/`modalities.input` 的视觉模型，之前一发图就 400 `qoder-cli forwards text only`。",
+        "en-US": "- A user turn's images are no longer refused: an `image_url` part (base64 data URL or http(s) link) becomes an SDK image content block and rides with that turn's user message to qodercli. Text-only turns keep the plain-string path, so logs and the old wire stay byte-identical.\n- An unsupported part (audio/video/pdf, …) is still refused explicitly, never silently dropped.\n- Fixes the catalog/executor contradiction: a vision model whose def already declared `attachment`/`modalities.input` used to 400 with `qoder-cli forwards text only` on the first image."
+      }
+    },
+    {
+      "version": "0.1.5",
+      "date": "2026-11-28",
+      "notes": {
+        "zh-CN": "- 修彻底处理会话中断后的各种边界情况：\n  - 工具结果与新的用户消息放在同一个请求里（用户在工具执行中插话）时，不再丢掉插话文本，也不再让下一轮工具结果报错：会按客户端对话记录重建会话，并把迟到的工具结果作为上下文交给新会话。\n  - 上一轮未回答的工具调用会让持久化的 Qoder 会话号停在等待状态；现在不再恢复这种会话，而是用客户端对话记录重新播种。\n  - 客户端重试一个已经完成的请求（响应丢失）时，直接重放上一次的结果，而不是把同一条用户消息再推进 Qoder 转录里。\n  - 空闲的实时会话 30 分钟后释放，进程最多保留 256 个；两者都只是缓存，Qoder 会话号仍然保留，下次请求照常恢复。\n- 重建的种子转录带上工具调用 id 和工具结果的 id，模型能对上哪条结果属于哪次调用。",
+        "en-US": "- Finish the interrupt edge cases:\n  - A tool result that arrives in the same request as a new user message (an interjection during tool execution) no longer drops the text or fails the next tool-result request: the session is rebuilt from the client transcript, and late results are handed to the new session as context.\n  - A persisted Qoder id whose last turn still has unanswered tool calls is parked inside handlers only the old process owned; it is no longer resumed, and the request is seeded from the client transcript instead.\n  - A client retry of a completed request (lost response) replays the previous step instead of pushing the same user message into the Qoder transcript again.\n  - Idle live queries are released after 30 minutes and the process keeps at most 256; both are a cache over the stored UUID, so the next request still resumes the transcript.\n- Seeded transcripts now carry tool-call and tool-result ids so the model can pair them."
+      }
+    },
+    {
+      "version": "0.1.4",
+      "date": "2026-11-28",
+      "notes": {
+        "zh-CN": "- 修复中断会话后整个 OCR 会话再也发不出去的问题：harness 中止一轮（Esc / 停止）时，Qoder 已交回的工具调用永远等不到结果，旧逻辑会把它当成协议错误，并且之后每一轮都报错。现在下一次用户消息会关闭这个挂起的查询、丢弃它的会话绑定，并用客户端当时的对话记录重建一个新会话。\n- 工具集在流程中途变化时，若该请求带着挂起调用的结果，结果照常交回给正在等待的处理器，不再直接报错。",
+        "en-US": "- Fix a session that could never send another turn after an interrupt: when a harness aborts a turn (Esc / stop), the tool calls Qoder already returned never receive results, and the old code treated it as a protocol error on every later turn. The next user message now closes the parked query, drops its session binding, and rebuilds a session from the client transcript.\n- A tool set that changes mid-cycle no longer errors when the request carries the parked calls' results; the results are still delivered to the waiting handlers."
+      }
+    },
     {
       "version": "0.1.3",
       "date": "2026-11-25",

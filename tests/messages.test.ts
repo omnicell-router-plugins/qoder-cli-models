@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import type { ChatMessage } from '../../../backend/src/types/openai.js';
 import { BridgeInputError } from '../errors.js';
-import { decideTurn, fingerprint, messageText, partialDelta, readAssistantContent, seedPrompt, systemText, usageFromSdk } from '../messages.js';
+import { contentText, decideTurn, fingerprint, messageText, partialDelta, readAssistantContent, seedPrompt, systemText, usageFromSdk, userContent } from '../messages.js';
 
 describe('message text', () => {
   it('joins leading system and developer blocks and stops at the first other role', () => {
@@ -22,21 +23,57 @@ describe('message text', () => {
   });
 });
 
+describe('user content', () => {
+  it('keeps a text-only turn as a plain string', () => {
+    assert.equal(userContent('hi'), 'hi');
+    assert.equal(userContent([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]), 'a\n\nb');
+  });
+
+  it('converts a base64 data URL and an http URL into image blocks', () => {
+    assert.deepEqual(
+      userContent([
+        { type: 'text', text: 'look' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } },
+        { type: 'image_url', image_url: { url: 'https://example.test/a.png' } },
+      ]),
+      [
+        { type: 'text', text: 'look' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
+        { type: 'image', source: { type: 'url', url: 'https://example.test/a.png' } },
+      ],
+    );
+  });
+
+  it('refuses an unsupported part instead of dropping it', () => {
+    assert.throws(() => userContent([{ type: 'input_audio' }] as never), BridgeInputError);
+  });
+});
+
 describe('seedPrompt', () => {
   it('keeps a single user message verbatim and includes earlier turns otherwise', () => {
     assert.equal(seedPrompt([{ role: 'user', content: 'only' }]), 'only');
-    const seeded = seedPrompt([
+    const seeded = contentText(seedPrompt([
       { role: 'system', content: 'sys' },
       { role: 'user', content: 'first' },
       { role: 'assistant', content: 'old', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read', arguments: '{"path":"README.md"}' } }] },
       { role: 'tool', tool_call_id: 'call_1', content: '# Sandbox' },
       { role: 'user', content: 'again' },
-    ]);
+    ]));
     assert.match(seeded, /User:\nfirst/);
-    assert.match(seeded, /Assistant:\nold\nread \{"path":"README.md"\}/);
-    assert.match(seeded, /Tool result:\n# Sandbox/);
+    assert.match(seeded, /Assistant:\nold\n\[call_1\] read \{"path":"README.md"\}/);
+    assert.match(seeded, /Tool result:\n\[call_1\] # Sandbox/);
     assert.match(seeded, /User:\nagain/);
     assert.equal(seeded.includes('sys'), false);
+  });
+
+  it('keeps a single user image instead of flattening it', () => {
+    const seeded = seedPrompt([
+      { role: 'user', content: [{ type: 'text', text: 'what is this' }, { type: 'image_url', image_url: { url: 'https://example.test/a.png' } }] },
+    ]);
+    assert.deepEqual(seeded, [
+      { type: 'text', text: 'what is this' },
+      { type: 'image', source: { type: 'url', url: 'https://example.test/a.png' } },
+    ]);
   });
 });
 
@@ -47,7 +84,36 @@ describe('decideTurn', () => {
       { role: 'assistant', content: 'old' },
       { role: 'user', content: 'second' },
     ], []);
-    assert.deepEqual(action, { type: 'user', text: 'second' });
+    assert.deepEqual(action, { type: 'user', text: 'second', stale: [] });
+  });
+
+  it('keeps image blocks on the newest user turn', () => {
+    const action = decideTurn([
+      { role: 'user', content: 'first' },
+      { role: 'assistant', content: 'old' },
+      { role: 'user', content: [{ type: 'text', text: 'see' }, { type: 'image_url', image_url: { url: 'https://x.test/a.png' } }] },
+    ], []);
+    assert.equal(action.type, 'user');
+    if (action.type !== 'user') return;
+    assert.equal(action.text, 'see');
+    assert.deepEqual(action.blocks, [
+      { type: 'text', text: 'see' },
+      { type: 'image', source: { type: 'url', url: 'https://x.test/a.png' } },
+    ]);
+  });
+
+  it('reports results and an interjection arriving together', () => {
+    const action = decideTurn([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'call_a', type: 'function', function: { name: 'bash', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'call_a', content: 'aye' },
+      { role: 'user', content: 'also look at b' },
+    ], ['call_a']);
+    assert.deepEqual(action, {
+      type: 'tools',
+      results: [{ id: 'call_a', content: 'aye', isError: false }],
+      text: 'also look at b',
+    });
   });
 
   it('requires every parked tool result and ignores older ones', () => {
@@ -71,12 +137,24 @@ describe('decideTurn', () => {
     if (action.type === 'error') assert.match(action.message, /call_b/);
   });
 
-  it('does not replay an older user message behind a stray tool result', () => {
+  it('reports a stray tool result without replaying the user message behind it', () => {
     const action = decideTurn([
       { role: 'user', content: 'earlier' },
       { role: 'tool', tool_call_id: 'call_a', content: 'aye' },
     ], []);
-    assert.equal(action.type, 'error');
+    assert.deepEqual(action, {
+      type: 'stale-tools',
+      results: [{ id: 'call_a', content: 'aye', isError: false }],
+    });
+  });
+
+  it('keeps an is_error flag a carrier extension left on a tool result', () => {
+    const failed = { role: 'tool', tool_call_id: 'call_a', content: 'boom', is_error: true } as unknown as ChatMessage;
+    const action = decideTurn([failed], ['call_a']);
+    assert.deepEqual(action, {
+      type: 'tools',
+      results: [{ id: 'call_a', content: 'boom', isError: true }],
+    });
   });
 });
 

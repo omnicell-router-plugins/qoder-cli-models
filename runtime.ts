@@ -6,9 +6,9 @@ import { partialDelta, readAssistantContent, usageFromSdk } from './messages.js'
 import { jsonSchemaToShape } from './schema.js';
 import { assistantStop, ToolBatch } from './tool-batch.js';
 import type { BridgeModelInfo } from './catalog.js';
-import type { BridgeSession, BridgeStep, OpenSpec, SessionOpener, StepDelta, ToolResultInput } from './session.js';
+import type { BridgeBlock, BridgeContent, BridgeSession, BridgeStep, OpenSpec, SessionOpener, StepDelta, ToolResultInput } from './session.js';
 
-const PLUGIN_VERSION = '0.1.3';
+const PLUGIN_VERSION = '0.1.6';
 
 /** In-process MCP server that carries the calling harness's tools. The name is not a client. */
 const CLIENT_MCP = 'client';
@@ -165,9 +165,9 @@ class SdkBridgeSession implements BridgeSession {
     this.deltaListener = listener;
   }
 
-  pushUser(text: string): Promise<BridgeStep> {
+  pushUser(content: BridgeContent): Promise<BridgeStep> {
     const step = this.expectStep();
-    this.inbox.push(text);
+    this.inbox.push(content);
     return step;
   }
 
@@ -349,7 +349,7 @@ function defer<T>(): Deferred<T> {
 
 interface PromptMessage {
   type: 'user';
-  message: { role: 'user'; content: Array<{ type: 'text'; text: string }> };
+  message: { role: 'user'; content: BridgeBlock[] };
   parent_tool_use_id: null;
   uuid: string;
 }
@@ -364,10 +364,10 @@ class PromptInbox implements AsyncIterable<PromptMessage> {
   private readonly waiters: Array<(result: IteratorResult<PromptMessage>) => void> = [];
   private closed = false;
 
-  push(text: string): void {
+  push(content: BridgeContent): void {
     const message: PromptMessage = {
       type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text }] },
+      message: { role: 'user', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content },
       parent_tool_use_id: null,
       uuid: crypto.randomUUID(),
     };
