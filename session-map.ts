@@ -7,10 +7,25 @@ export const SESSION_MAP_LIMIT = 10_000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** v1 rows carry no account; they are still readable and get adopted on the next bind. */
+const SCHEMA_VERSION = 2;
+
 interface Entry {
+  /** Storage key: the OCR binding key, plus the account id when one is known. */
   key: string;
   qoderSessionId: string;
   fingerprint: string;
+  account?: string;
+}
+
+/**
+ * Storage key of one binding. A Qoder session UUID belongs to the account that
+ * created it, so one OCR session under two logins keeps two bindings: switching
+ * back resumes the transcript that account actually owns instead of resuming a
+ * foreign one and seeding over the failure.
+ */
+function boundKey(key: string, account?: string): string {
+  return account ? `${key}\u0000${account}` : key;
 }
 
 /**
@@ -29,42 +44,62 @@ export class SessionMap {
   }
 
   /**
-   * Qoder id to resume. The stored fingerprint is not a reason to skip it:
-   * a tool or system change still continues the same transcript.
-   * A hit moves to the head so a session that just continued is the last to be evicted.
+   * Qoder id to resume, but only one this account may resume. The stored
+   * fingerprint is not a reason to skip it: a tool or system change still
+   * continues the same transcript. A hit moves to the head so a session that
+   * just continued is the last to be evicted.
    */
-  resumeId(key: string): string | undefined {
-    const idx = this.entries.findIndex((entry) => entry.key === key);
-    if (idx < 0) return undefined;
-    const entry = this.entries[idx]!;
-    if (idx === 0) return entry.qoderSessionId;
-    this.entries.splice(idx, 1);
-    this.entries.unshift(entry);
-    this.persist();
-    return entry.qoderSessionId;
+  resumeId(key: string, account?: string): string | undefined {
+    const idx = this.indexOf(boundKey(key, account));
+    if (idx >= 0) return this.promote(idx);
+    if (account) {
+      // A row written before accounts were recorded (v1) is worth one attempt under
+      // a login we CAN name. A row tagged with a different account is not: resuming
+      // a foreign transcript fails, and the turn is spent finding that out.
+      const legacy = this.indexOf(key);
+      return legacy >= 0 ? this.promote(legacy) : undefined;
+    }
+    // The login cannot be proven (an older CLI, or a daemon that will not name its
+    // account): any row for this OCR session is a candidate, newest first. A resume
+    // the CLI rejects is forgotten and the transcript re-seeds from the client.
+    const prefix = `${key}\u0000`;
+    const any = this.entries.findIndex((entry) => entry.key === key || entry.key.startsWith(prefix));
+    return any >= 0 ? this.promote(any) : undefined;
   }
 
-  /** Record the Qoder UUID for this OCR session. Ignores a non-UUID id. */
-  bind(key: string, qoderSessionId: string, fingerprint: string): void {
+  /** Record the Qoder UUID for this OCR session under this account. Ignores a non-UUID id. */
+  bind(key: string, qoderSessionId: string, fingerprint: string, account?: string): void {
     if (!UUID_RE.test(qoderSessionId)) return;
     const hash = digest(fingerprint);
-    const idx = this.entries.findIndex((entry) => entry.key === key);
+    const storage = boundKey(key, account);
+    const idx = this.indexOf(storage);
     if (idx === 0) {
       const head = this.entries[0]!;
       if (head.qoderSessionId === qoderSessionId && head.fingerprint === hash) return;
     }
     if (idx >= 0) this.entries.splice(idx, 1);
-    this.entries.unshift({ key, qoderSessionId, fingerprint: hash });
+    // An unaccounted row for the same OCR session is superseded by this one.
+    // A row tagged with a DIFFERENT account stays: it is that account's transcript.
+    if (account) {
+      const legacy = this.indexOf(key);
+      if (legacy >= 0) this.entries.splice(legacy, 1);
+    }
+    this.entries.unshift({ key: storage, qoderSessionId, fingerprint: hash, ...(account ? { account } : {}) });
     if (this.entries.length > this.limit) this.entries.length = this.limit;
     this.persist();
   }
 
   /** The Qoder session can no longer be resumed. The next user turn opens a new one. */
-  forget(key: string): void {
-    const idx = this.entries.findIndex((entry) => entry.key === key);
-    if (idx < 0) return;
-    this.entries.splice(idx, 1);
-    this.persist();
+  forget(key: string, account?: string): void {
+    let removed = false;
+    for (const storage of account ? [boundKey(key, account), key] : [key]) {
+      const idx = this.indexOf(storage);
+      if (idx >= 0) {
+        this.entries.splice(idx, 1);
+        removed = true;
+      }
+    }
+    if (removed) this.persist();
   }
 
   /** Resolves when the last scheduled disk write has finished. */
@@ -72,8 +107,22 @@ export class SessionMap {
     return this.writeChain;
   }
 
+  private indexOf(storage: string): number {
+    return this.entries.findIndex((entry) => entry.key === storage);
+  }
+
+  private promote(idx: number): string {
+    const entry = this.entries[idx]!;
+    if (idx > 0) {
+      this.entries.splice(idx, 1);
+      this.entries.unshift(entry);
+      this.persist();
+    }
+    return entry.qoderSessionId;
+  }
+
   private persist(): void {
-    const snapshot = JSON.stringify({ v: 1, entries: this.entries });
+    const snapshot = JSON.stringify({ v: SCHEMA_VERSION, entries: this.entries });
     const file = this.file;
     this.writeChain = this.writeChain.then(() => writeAtomic(file, snapshot)).catch(() => undefined);
   }
@@ -96,7 +145,7 @@ function load(file: string, limit: number): Entry[] {
   }
   try {
     const parsed = JSON.parse(raw) as { v?: unknown; entries?: unknown };
-    if (parsed.v !== 1 || !Array.isArray(parsed.entries)) return [];
+    if ((parsed.v !== 1 && parsed.v !== 2) || !Array.isArray(parsed.entries)) return [];
     const entries: Entry[] = [];
     for (const row of parsed.entries) {
       if (!row || typeof row !== 'object') continue;
@@ -104,7 +153,8 @@ function load(file: string, limit: number): Entry[] {
       if (typeof item.key !== 'string' || !item.key) continue;
       if (typeof item.qoderSessionId !== 'string' || !UUID_RE.test(item.qoderSessionId)) continue;
       if (typeof item.fingerprint !== 'string' || !item.fingerprint) continue;
-      entries.push({ key: item.key, qoderSessionId: item.qoderSessionId, fingerprint: item.fingerprint });
+      const account = typeof item.account === 'string' && item.account ? item.account : undefined;
+      entries.push({ key: item.key, qoderSessionId: item.qoderSessionId, fingerprint: item.fingerprint, ...(account ? { account } : {}) });
       if (entries.length >= limit) break;
     }
     return entries;

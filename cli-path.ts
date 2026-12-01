@@ -15,6 +15,15 @@ export function regionOfProvider(providerId: string | undefined): BridgeRegion {
   return providerId?.endsWith('-cn') ? 'cn' : 'intl';
 }
 
+/**
+ * Directory the region's CLI keeps its own login in (`~/.qoder`, `~/.qoder-cn`).
+ * The two homes are what make the two presets different accounts; nothing in
+ * this plugin reads the files inside, it only watches them for change.
+ */
+export function credentialHome(region: BridgeRegion, home: string = homedir()): string {
+  return join(home, INSTALL[region].home);
+}
+
 /** Default install path for one region. `home` is the user profile, not the Qoder config dir. */
 export function defaultCliCandidate(region: BridgeRegion, home: string = homedir()): string {
   const spec = INSTALL[region];

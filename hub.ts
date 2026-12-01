@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ChatMessage, Tool } from '../../backend/src/types/openai.js';
 import { BridgeInputError, BridgeTimeoutError } from './errors.js';
+import { credentialFor } from './credential.js';
 import { bridgeTools, decideTurn, fingerprint, seedPrompt, systemText } from './messages.js';
 import type { BridgeRegion } from './cli-path.js';
 import type { SessionMap } from './session-map.js';
@@ -15,6 +16,13 @@ const LIVE_SLOT_LIMIT = 256;
 
 interface Slot {
   fingerprint: string;
+  /** Account whose credentials opened this query. */
+  account?: string;
+  /** Which credential door opened this query; a switch releases its own door only. */
+  door: string;
+  /** Outbound leg this query opened under (`undefined` = direct). A child cannot
+   *  re-dial, so a changed leg releases the query exactly like a changed account. */
+  proxy?: string;
   session: BridgeSession;
   lastUsed: number;
   idle?: ReturnType<typeof setTimeout>;
@@ -27,9 +35,23 @@ export interface HubOptions {
   cwd: string;
   region?: BridgeRegion;
   cliPath?: string;
+  /**
+   * The operator's outbound leg for this region, read from `host.egressProxyFor`:
+   * `undefined` = direct. A CLI child dials where it was started, so this is read at
+   * OPEN time; changing the split starts a daemon on the new leg (the cache key
+   * includes it) and releases the query that was opened under the old one.
+   */
+  proxy?: string;
   timeoutMs: number;
   /** Survives a gateway restart. Absent in tests that only exercise the live slot. */
   sessionMap?: SessionMap;
+  /**
+   * Account the CLI is logged into right now, so a binding is only resumed by
+   * the account that wrote it. Resolving it may start (or switch) the daemon.
+   * `undefined` means the identity cannot be proven — then any binding is worth
+   * one resume attempt, and a rejected one re-seeds. Absent in tests.
+   */
+  account?: (credential?: string) => Promise<string | undefined>;
   /** Idle lifetime of a live query in ms. Defaults to LIVE_IDLE_MS; 0 disables eviction. */
   idleMs?: number;
   /** Cap on live queries. Defaults to LIVE_SLOT_LIMIT; 0 disables the cap. */
@@ -66,28 +88,44 @@ export class SessionHub {
     messages: ChatMessage[],
     tools: Tool[] | undefined,
     model: string,
+    credential?: string,
     onDelta?: (delta: StepDelta) => void,
   ): Promise<BridgeStep> {
     const id = sessionId.trim();
     if (!id) throw new BridgeInputError('qoder-cli needs an OCR session id; this request has none');
     const region = this.options().region ?? 'intl';
-    const key = `${region}:${id}`;
+    // One credential is one CLI process, so a session under one account never
+    // borrows another account's live query. The secret itself is not a key: the
+    // door digest is.
+    const door = credentialFor(region, credential).id;
+    const key = `${region}:${door}:${id}`;
+    // The persisted binding is keyed by the OCR session alone, not by the door:
+    // an operator who moves a session from the terminal login to a console
+    // credential of the SAME account keeps the transcript they own. Which account
+    // wrote a row is recorded on the row, and that is what decides a resume.
+    const mapKey = `${region}:${id}`;
     const upstream = model.trim();
     if (!upstream) throw new BridgeInputError('qoder-cli needs model.upstreamModel');
-    return this.exclusive(key, () => this.step(key, messages, tools, upstream, onDelta));
+    return this.exclusive(key, () => this.step(key, mapKey, door, messages, tools, upstream, credential, onDelta));
   }
 
   private async step(
     key: string,
+    mapKey: string,
+    door: string,
     messages: ChatMessage[],
     tools: Tool[] | undefined,
     model: string,
+    credential?: string,
     onDelta?: (delta: StepDelta) => void,
   ): Promise<BridgeStep> {
     const declared = bridgeTools(tools);
     const system = systemText(messages);
     const fp = fingerprint(model, system, declared);
-    const signature = requestSignature(fp, messages);
+    // Resolved before the replay check: a step answered under the old credential
+    // is not the answer to a retry under a new one.
+    const account = await this.options().account?.(credential);
+    const signature = requestSignature(fp, account, messages);
     let slot = this.slots.get(key);
 
     // A client that retries a request whose response it lost must not push the
@@ -97,12 +135,32 @@ export class SessionHub {
       return slot.lastStep;
     }
 
+    // The machine login changed. This query is bound to the account that opened
+    // it (and after a daemon restart it is not even alive), so it goes. Its
+    // persisted id stays tagged with the old account: `qoderclicn login` back and
+    // the transcript resumes where it stopped.
+    if (slot && slot.account !== account) {
+      await this.dropSlot(key, slot);
+      slot = undefined;
+    }
+
+    // The outbound leg changed for the same reason and with the same consequence: a
+    // CLI child dials the leg it was started on and cannot be redirected, so a query
+    // opened under another proxy would keep using it. Same treatment as an account
+    // change — release the live query, keep the persisted id (a transcript is not
+    // bound to an egress), and the next open starts on the new leg.
+    const proxy = this.options().proxy;
+    if (slot && slot.proxy !== proxy) {
+      await this.dropSlot(key, slot);
+      slot = undefined;
+    }
+
     // A harness that aborts a turn (Esc / stop) or interjects never answers the
     // tool calls Qoder already handed back, and it cannot resume a query parked
     // inside those handlers. The client transcript is the only truth left, so
     // rebuild the session from it instead of failing every later turn.
     if (slot && abandonedTurn(messages, slot.session.pendingIds())) {
-      await this.discard(key, slot);
+      await this.discard(key, mapKey, slot);
       slot = undefined;
     }
 
@@ -127,8 +185,8 @@ export class SessionHub {
       // left parked. Resuming it would replay the same wait, so the binding is
       // dropped and the results are part of the seeded transcript instead.
       const resumable = userTurn && userTurn.stale.length === 0 && !unansweredCalls(messages);
-      const resume = resumable ? opts.sessionMap?.resumeId(key) : undefined;
-      if (!resume) opts.sessionMap?.forget(key);
+      const resume = resumable ? opts.sessionMap?.resumeId(mapKey, account) : undefined;
+      if (!resume) opts.sessionMap?.forget(mapKey, account);
       const base = {
         model,
         system,
@@ -136,6 +194,8 @@ export class SessionHub {
         cwd: opts.cwd,
         region: opts.region ?? 'intl',
         ...(opts.cliPath ? { cliPath: opts.cliPath } : {}),
+        ...(credential ? { credential } : {}),
+        ...(opts.proxy ? { proxy: opts.proxy } : {}),
       };
       let acceptBind = true;
       const opened = await this.opener.open({
@@ -143,10 +203,10 @@ export class SessionHub {
         firstUser: resume && userTurn ? (userTurn.blocks ?? userTurn.text) : seedPrompt(messages),
         ...(resume ? { resume } : {}),
         ...(opts.sessionMap
-          ? { onQoderSessionId: (id: string) => { if (acceptBind) opts.sessionMap?.bind(key, id, fp); } }
+          ? { onQoderSessionId: (id: string) => { if (acceptBind) opts.sessionMap?.bind(mapKey, id, fp, account); } }
           : {}),
       });
-      slot = { fingerprint: fp, session: opened.session, lastUsed: Date.now() };
+      slot = { fingerprint: fp, account, door, ...(proxy ? { proxy } : {}), session: opened.session, lastUsed: Date.now() };
       this.slots.set(key, slot);
       this.touch(key, slot);
       this.enforceLimit();
@@ -157,16 +217,16 @@ export class SessionHub {
         // empty session. Drop it and seed from the messages the client still sent.
         if (!(resume && isStaleResume(err))) throw err;
         acceptBind = false;
-        opts.sessionMap?.forget(key);
+        opts.sessionMap?.forget(mapKey);
         this.release(key, slot);
         const seeded = await this.opener.open({
           ...base,
           firstUser: seedPrompt(messages),
           ...(opts.sessionMap
-            ? { onQoderSessionId: (id: string) => opts.sessionMap?.bind(key, id, fp) }
+            ? { onQoderSessionId: (id: string) => opts.sessionMap?.bind(mapKey, id, fp, account) }
             : {}),
         });
-        slot = { fingerprint: fp, session: seeded.session, lastUsed: Date.now() };
+        slot = { fingerprint: fp, account, door, ...(proxy ? { proxy } : {}), session: seeded.session, lastUsed: Date.now() };
         this.slots.set(key, slot);
         this.touch(key, slot);
         this.enforceLimit();
@@ -240,10 +300,57 @@ export class SessionHub {
   }
 
   /** Release a live query and its binding: it is parked on results that will never come. */
-  private async discard(key: string, slot: Slot): Promise<void> {
+  private async discard(key: string, mapKey: string, slot: Slot): Promise<void> {
     this.release(key, slot);
-    this.options().sessionMap?.forget(key);
+    this.options().sessionMap?.forget(mapKey, slot.account);
     await slot.session.close().catch(() => undefined);
+  }
+
+  /**
+   * Release every live query of this region. Called when the machine login
+   * switches: those queries are bound to the outgoing account, and after a
+   * daemon restart the transport under them is gone. Persisted ids stay — a live
+   * query is a cache over them, not a lease.
+   */
+  async releaseAll(): Promise<void> {
+    const live = [...this.slots.entries()];
+    for (const [key, slot] of live) await this.dropSlot(key, slot);
+  }
+
+  /**
+   * Release the live queries opened on ONE credential door. A terminal login
+   * switch invalidates only the machine door's queries: a daemon started on a
+   * console credential keeps serving its own, and dropping those would cost a
+   * needless re-seed for an account that did not move.
+   */
+  async releaseDoor(doorId: string): Promise<void> {
+    const live = [...this.slots.entries()].filter(([, slot]) => slot.door === doorId);
+    for (const [key, slot] of live) await this.dropSlot(key, slot);
+  }
+
+  /**
+   * True while any live query is bound to this credential door.
+   *
+   * Two consumers: the console reorder, which releases the doors it moved traffic
+   * AWAY from, and the daemon reaper, which must never stop a CLI that is
+   * mid-turn. "Live" means the slot exists — a parked tool call or an in-flight
+   * step both keep it, and both would fail loudly if the process went away.
+   */
+  hasLiveDoor(doorId: string): boolean {
+    for (const slot of this.slots.values()) if (slot.door === doorId) return true;
+    return false;
+  }
+
+  /**
+   * True while any live query is bound to this credential (a hub belongs to one
+   * region, so the id alone is enough).
+   *
+   * The daemon reaper's guard: a CLI with an open query is mid-turn, and stopping
+   * it would reach the client as a transport fault.
+   */
+  hasLiveCredential(credentialId: string): boolean {
+    for (const slot of this.slots.values()) if (slot.door === credentialId) return true;
+    return false;
   }
 
   private release(key: string, slot: Slot): void {
@@ -350,8 +457,8 @@ function unansweredCalls(messages: ChatMessage[]): boolean {
 }
 
 /** Request identity for replay. A retry repeats every message byte for byte. */
-function requestSignature(fingerprint: string, messages: ChatMessage[]): string {
-  return createHash('sha256').update(fingerprint).update('\n').update(JSON.stringify(messages)).digest('hex');
+function requestSignature(fingerprint: string, account: string | undefined, messages: ChatMessage[]): string {
+  return createHash('sha256').update(fingerprint).update('\n').update(account ?? '').update('\n').update(JSON.stringify(messages)).digest('hex');
 }
 
 /** Results that arrived after a rebuild, as context for the next Qoder turn. */

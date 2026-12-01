@@ -1,71 +1,40 @@
 {
   "id": "qoder-cli-models",
   "name": "Qoder CLI",
-  "version": "0.1.6",
-  "apiVersion": 1,
+  "version": "0.8.0",
+  "apiVersion": 2,
   "type": "model-service",
+  "state": ["plugins/qoder-cli-auth.json", "plugins/qoder-cli-models-sessions.json"],
   "wires": [
     "qoder-cli"
   ],
   "description": {
-    "zh-CN": "用本机已登录的 qodercli（国际）或 qoderclicn（中国），经官方 Agent SDK 做单步推理。调用 OCR 的 harness（Claude Code、Codex、Cursor、OpenCode、Pi 等）持有 agent loop、工具、skills 和 MCP；Qoder 只返回正文或 tool_call，工具名按调用方的声明原样交回。两个版本各用各的 daemon 和登录。不走私有 /algo 接口，也不在控制台里做设备码登录。",
-    "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire and no console device login."
+    "zh-CN": "用本机已登录的 qodercli（国际）或 qoderclicn（中国），经官方 Agent SDK 做单步推理；也可以直接在控制台用浏览器登录，或粘贴访问令牌，多存几条。调用 OCR 的 harness（Claude Code、Codex、Cursor、OpenCode、Pi 等）持有 agent loop、工具、skills 和 MCP；Qoder 只返回正文或 tool_call，工具名按调用方的声明原样交回。两个版本各用各的 daemon 和登录。不走私有 /algo 接口。",
+    "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login — or a browser sign-in from the console, or a pasted access token, several of them if you like. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire."
   },
   "changelog": [
     {
-      "version": "0.1.6",
-      "date": "2026-11-28",
+      "version": "0.8.0",
+      "date": "2026-12-01",
       "notes": {
-        "zh-CN": "- 用户轮的图像不再被拒绝：`image_url`（base64 data URL 或 http(s) 链接）会转成 SDK 的 image 内容块，随本轮用户消息一起发给 qodercli。纯文本轮仍走普通字符串，日志与旧路径不变。\n- 不支持的 part（audio/video/pdf 等）仍然显式报错，不静默丢弃。\n- 修复 catalog 与执行层自相矛盾：目录已声明 `attachment`/`modalities.input` 的视觉模型，之前一发图就 400 `qoder-cli forwards text only`。",
-        "en-US": "- A user turn's images are no longer refused: an `image_url` part (base64 data URL or http(s) link) becomes an SDK image content block and rides with that turn's user message to qodercli. Text-only turns keep the plain-string path, so logs and the old wire stay byte-identical.\n- An unsupported part (audio/video/pdf, …) is still refused explicitly, never silently dropped.\n- Fixes the catalog/executor contradiction: a vision model whose def already declared `attachment`/`modalities.input` used to 400 with `qoder-cli forwards text only` on the first image."
+        "zh-CN": "- 出站代理现在可以按插件选：设置抽屉里多了一格「出站代理」，三态「跟随 / 代理 / 直连」。`跟随`（缺省，也是以前唯一的行为）由出站代理的分流规则与本插件自己的判断决定；`代理` 强制走操作者的出站代理，即使没有任何 `includes` 规则点名它——推理、拉模型清单、登录和额度查询全都算；`直连` 强制不走代理。这条设置正是这个插件唯一能接受指示的方式：推理全在 CLI 子进程里，`proxy.includes` 够不着它。强制代理而出站代理未开启或不可用时按 502 `outbound_egress_refused` 拒绝，绝不悄悄改直连；回环目标在任何模式下都直连。开关一变，下一次请求就按新腿起 daemon（腿本来就是 daemon 缓存身份的一部分），不需要重启。",
+        "en-US": "- The outbound leg is now selectable per plugin: the settings drawer carries an \"Outbound leg\" row with three states, follow / proxy / direct. `follow` (the default, and the only behavior before this) leaves the decision to the outbound-proxy split and the plugin's own judgement; `proxy` forces the operator's outbound proxy even when no `includes` rule names this provider — inference, model pulls, sign-in and quota reads alike; `direct` forces no proxy. This setting is the one way this plugin can be told: inference runs inside the CLI child, where `proxy.includes` cannot reach. A forced proxy with no usable endpoint is refused (502 `outbound_egress_refused`), never silently sent out direct; loopback targets stay direct in every mode. The switch takes effect on the next request — the daemon cache already keys on the leg — so no restart is needed."
       }
     },
     {
-      "version": "0.1.5",
-      "date": "2026-11-28",
+      "version": "0.7.1",
+      "date": "2026-11-30",
       "notes": {
-        "zh-CN": "- 修彻底处理会话中断后的各种边界情况：\n  - 工具结果与新的用户消息放在同一个请求里（用户在工具执行中插话）时，不再丢掉插话文本，也不再让下一轮工具结果报错：会按客户端对话记录重建会话，并把迟到的工具结果作为上下文交给新会话。\n  - 上一轮未回答的工具调用会让持久化的 Qoder 会话号停在等待状态；现在不再恢复这种会话，而是用客户端对话记录重新播种。\n  - 客户端重试一个已经完成的请求（响应丢失）时，直接重放上一次的结果，而不是把同一条用户消息再推进 Qoder 转录里。\n  - 空闲的实时会话 30 分钟后释放，进程最多保留 256 个；两者都只是缓存，Qoder 会话号仍然保留，下次请求照常恢复。\n- 重建的种子转录带上工具调用 id 和工具结果的 id，模型能对上哪条结果属于哪次调用。",
-        "en-US": "- Finish the interrupt edge cases:\n  - A tool result that arrives in the same request as a new user message (an interjection during tool execution) no longer drops the text or fails the next tool-result request: the session is rebuilt from the client transcript, and late results are handed to the new session as context.\n  - A persisted Qoder id whose last turn still has unanswered tool calls is parked inside handlers only the old process owned; it is no longer resumed, and the request is seeded from the client transcript instead.\n  - A client retry of a completed request (lost response) replays the previous step instead of pushing the same user message into the Qoder transcript again.\n  - Idle live queries are released after 30 minutes and the process keeps at most 256; both are a cache over the stored UUID, so the next request still resumes the transcript.\n- Seeded transcripts now carry tool-call and tool-result ids so the model can pair them."
+        "zh-CN": "- 上下文窗口补上缺失的兜底：厂商的 `default_context_window` 是默认档，而 `available_context_windows` 是可选档位列表。此前只读 `default_context_window`，守护进程一旦没给默认档，窗口就整个丢失（`limit.context` 为空），客户端只能按提示词上限去算。现在按官方 CLI 同一条规则兜底——没有默认档时取最大档位。`limit.context` 仍只来自窗口信息，绝不从 `maxInputTokens` 推断（ADR-0035 铁律 4）；两者都没有时 `context` 保持缺省。",
+        "en-US": "- Added the missing context-window fallback: the vendor's `default_context_window` is the designated tier while `available_context_windows` lists the selectable ones. Only the default was read, so whenever the daemon omitted it the window vanished entirely (`limit.context` empty) and clients fell back to the prompt cap. It now applies the official CLI's own rule — the largest available tier when no default is designated. `limit.context` still comes only from window information and is never inferred from `maxInputTokens` (ADR-0035 iron rule 4); with neither present, `context` stays absent."
       }
     },
     {
-      "version": "0.1.4",
-      "date": "2026-11-28",
+      "version": "0.7.0",
+      "date": "2026-11-30",
       "notes": {
-        "zh-CN": "- 修复中断会话后整个 OCR 会话再也发不出去的问题：harness 中止一轮（Esc / 停止）时，Qoder 已交回的工具调用永远等不到结果，旧逻辑会把它当成协议错误，并且之后每一轮都报错。现在下一次用户消息会关闭这个挂起的查询、丢弃它的会话绑定，并用客户端当时的对话记录重建一个新会话。\n- 工具集在流程中途变化时，若该请求带着挂起调用的结果，结果照常交回给正在等待的处理器，不再直接报错。",
-        "en-US": "- Fix a session that could never send another turn after an interrupt: when a harness aborts a turn (Esc / stop), the tool calls Qoder already returned never receive results, and the old code treated it as a protocol error on every later turn. The next user message now closes the parked query, drops its session binding, and rebuilds a session from the client transcript.\n- A tool set that changes mid-cycle no longer errors when the request carries the parked calls' results; the results are still delivered to the waiting handlers."
-      }
-    },
-    {
-      "version": "0.1.3",
-      "date": "2026-11-25",
-      "notes": {
-        "zh-CN": "- OCR 会话号来自网关准入时解析的结果，不再从请求捕捉上下文读取。捕捉关闭时会话仍然有效。",
-        "en-US": "- The OCR session id is the one admission resolved. It is no longer read from the request-capture context, so a session still binds when capture is off."
-      }
-    },
-    {
-      "version": "0.1.2",
-      "date": "2026-11-25",
-      "notes": {
-        "zh-CN": "- 不绑定某一个 harness。任何已经接入 OCR 的客户端都走同一条对话协议。工具名按调用方声明的原样交回，包括名字里带 `__` 的 MCP 工具。",
-        "en-US": "- Not tied to one harness. Every client OCR already routes uses the same chat contract. Tool names are returned as declared, including MCP tools whose names contain `__`."
-      }
-    },
-    {
-      "version": "0.1.1",
-      "date": "2026-11-25",
-      "notes": {
-        "zh-CN": "- 中国版和国际版分开。预设 qoder-cli 使用 qodercli（~/.qoder），预设 qoder-cli-cn 使用 qoderclicn（~/.qoder-cn）。各起一个 daemon，各用各的 `login`。\n- 可执行文件可分别用 cliPath / cliPathCn，或环境变量 QODERCLI_PATH / QODERCLICN_PATH 覆盖。\n- 不收 OCR 凭证。连接只启用供应商，登录始终是本机 CLI 的那一个账号。\n- OCR 会话绑定 Qoder 会话 UUID 并落盘。能续上时只送新的 user 文本；续不上时用本次请求里的对话记录播种。同一轮的并行工具调用一次交回。\n- 额度读取本机 CLI 登录。控制台一条 cli-login 配对。",
-        "en-US": "- China and international are separate. Preset qoder-cli launches qodercli (~/.qoder); preset qoder-cli-cn launches qoderclicn (~/.qoder-cn). Each gets its own daemon and its own `login`.\n- Override the executables with cliPath / cliPathCn, or with QODERCLI_PATH / QODERCLICN_PATH.\n- No OCR credential. Connect only enables the provider; login stays the one account on this machine's CLI.\n- An OCR session binds a Qoder session UUID on disk. A resume sends only the new user text; a resume the CLI rejects is seeded from the transcript on that request. Parallel tool calls in one model turn are returned together.\n- Quota reads the machine CLI login. The console shows one cli-login pair."
-      }
-    },
-    {
-      "version": "0.1.0",
-      "date": "2026-11-25",
-      "notes": {
-        "zh-CN": "- 出站插件 qoder-cli-models（wire `qoder-cli`），与 qoder-models 可同时安装。\n- 一个网关进程、多个 Pi 会话。每个 OCR session 对应一个 Qoder 会话，之后只送增量（下一条 user 或 tool result）。\n- 鉴权只复用本机 CLI 登录（`qodercliAuth()`）。未登录时原样抛出 CLI 的失败。\n- 关闭 Qoder 内置工具和 skills，只挂 Pi 声明的进程内 MCP 工具。工具在 handler 里挂起，把 tool_call 交回 Pi 执行。",
-        "en-US": "- Outbound plugin qoder-cli-models (wire `qoder-cli`), installable beside qoder-models.\n- One gateway process and many Pi sessions. Each OCR session maps to one Qoder session, and later requests send the delta (the next user text or the tool result).\n- Auth reuses the machine CLI login (`qodercliAuth()`). A missing login surfaces the CLI's own failure.\n- Qoder built-in tools and skills stay off. Only Pi's schemas are mounted as in-process MCP tools. Each tool handler parks until Pi executes the call and posts the result."
+        "zh-CN": "- 连接卡现在有三扇门：`webLogin`（厂商自己的设备码流程——PKCE S256 + nonce、授权页选账号、再轮询换取令牌）、`key`（粘贴 PAT，或别处拿到的任何令牌）、`none`（本机 CLI 登录）。存几条都行，授权页与 qoder-models 一致：置顶、禁用、改名、看 key。\n- 浏览器登录会自己续期：access token 写进凭证库，refresh token 记在本插件自己的 bundle（`<ocrHome>/plugins/qoder-cli-auth.json`，按「区域 + 凭证摘要」分键，secret 不进键名；设备身份与 bundle 同文件、整文件读改写，互不覆盖）。CLI 在 `initial` / `expiring` / `unauthorized` 来要令牌时按需刷新，只有刷新被拒（400/401/403）才丢弃 bundle 并如实报告凭证失效。厂商令牌的文本没有可靠前缀，所以「bundle 里有这一条凭证」就是一次浏览器登录的证据，而不是字符串本身。真正的本机登录完全不参与：`~/.qoder` / `~/.qoder-cn` 的凭据文件不读也不写。\n- 「无需凭证」不再与其它门互斥：本机 CLI 登录记成一条普通的凭证**行**，值是标记 `ocr:machine`。插件读到它就不给 CLI 任何授权负载、直接借本机登录——daemon、链、会话扩散都不变。因为是真的行，它在凭证列表里可见，也能置顶、禁用、改名、**删除**——这就是「断开连接」的入口。该标记不是密钥：凭证同步不把它推给客户端，额度页不把它算作独立账号（与 `cli-login` 同一账号），列表显示为「本机登录」并隐藏掩码与「复制密钥」。\n- 多条授权按池并发行事，与内置 provider 同一套选择逻辑：每个凭证一个 CLI 进程，新会话按 `sha256(sessionId)` 分散、失败的成员被强制换掉，权重决定分摊比例，每个凭证有独立的熔断与限流。只想用一个账号，就把其它行禁用。修一个会让「只有一条授权」彻底不可用的缺陷：core 对单凭证链不传 `credential`，而插件只读 `credential?.key`，于是这类 provider 掉回本机登录——只在控制台授权、本机没登录时，拉模型与探活都正常，真正发请求却 401。现在按 `credential?.key ?? config.apiKey` 取。\n- 本机登录的判定不再靠猜：先问守护进程（CLI 自己的 `auth()`），拿到真实结论就由它说话，文件启发式只在还没试过时兜底；国际版把 `.auth/id` 也认作登录记录（此前只认 `.auth/user`，登录了也永远显示「未检测到登录」）。控制台的检查中 / 已登录 / 未检测到三句不点名某个二进制，具体命令仍由插件按区域给出。CLI 确实未登录时如实回 409 并说明，绝不返回一个假的「已连接」；反过来，连接前的提示只是提示——它不会禁用按钮，逃生口永远开着。\n- 出站代理真的生效了：推理、探活、拉清单、配额全都跑在 CLI 子进程里，而这个子进程此前从未被设置代理，网关的 `proxy.includes` / `excludes` 分流对 qoder-cli 完全不起作用（qoder-models 与 workbuddy 走 `host.fetch`，一直是对的）。现在按 ADR-0022 的既有契约 `host.egressProxyFor(target, { provider })` 读那条腿，把 `verdict.url` 直接交给 `startDaemon({ proxy })`；`direct` 就是 `undefined`，一行映射，没有新增任何宿主方法。实测 CLI 会把 `CONNECT <vendor-host>:443` 打到指定端点。分流腿是 daemon 缓存身份的一部分：子进程启动后无法改拨，一变就按新腿起新 daemon；换登录保持同一条腿——那是凭据的事，不是出口的事。分流移动时，另一条腿下打开的实时会话立即释放，持久化的 Qoder 会话 id 保留，因为转录不绑定出口。带凭据的代理 URL 原样交出：ADR-0022 §3 把它记为「不支持」的组合（凭据会落在 ADR-0006 生命周期之外），而不是核心该拦的行为。\n- 不 `cli login` 也能服务一个账号：区域可读网关环境里的访问令牌（中国 `QODERCN_PERSONAL_ACCESS_TOKEN`，国际 `QODER_PERSONAL_ACCESS_TOKEN`）。远端拒绝按门分类：额度用尽 402、套餐不含该模型 403、登录失效 401，三类都点名是哪个账号，并按凭证门给不同的修复建议。\n- 换本机登录不再需要重启网关：daemon 缓存盯住 CLI 自己的凭据文件，文件一动就在活 daemon 上 `Daemon.auth()` 接手，不肯接手就同二进制重启一个。模型清单与账号状态解耦：厂商的 `isEnabled` 只写进 `vendor` 作为观察字段，不再把模型标成 `disabled` 隐藏。空闲 daemon 30 分钟无人使用且没有活查询就回收（上限仍是 8；有活查询或正在刷新登录的一律跳过）。\n- 两版连接卡各说各的 CLI 与登录目录（中国版的 `keyHint` 此前逐字复制自国际版）；进程内 MCP server 的版本不再另写常量，改为读 `plugin.json`——清单是版本号唯一的声明处。",
+        "en-US": "- The connect card offers three doors: `webLogin` (the vendor's own device flow — PKCE S256 + nonce, the dashboard's account picker, then a poll of the exchange gateway), `key` (a pasted PAT, or any token obtained elsewhere) and `none` (this machine's CLI login). Store as many as you like; the credential page is the one `qoder-models` uses — pin, disable, rename, reveal.\n- A browser sign-in renews itself. The access token goes into the credential store and the refresh token into this plugin's own bundle (`<ocrHome>/plugins/qoder-cli-auth.json`, keyed by region + credential digest; the secret never becomes a key, and the device identity shares that one file through a whole-file read-modify-write so neither half clobbers the other). The CLI asks for a token on `initial` / `expiring` / `unauthorized` and the bundle refreshes on demand; only a rejected refresh (400/401/403) drops it and reports the credential as dead. The vendor's token text carries no guaranteed prefix, so the bundle holding a row for that credential — not the string — is what marks it as a browser sign-in. The real machine login stays untouched: nothing under `~/.qoder` / `~/.qoder-cn` is read or written.\n- \"No credential\" is no longer either/or with the other doors: this machine's login is recorded as an ordinary credential ROW whose value is the marker `ocr:machine`. Reading that marker, the plugin hands the CLI no auth payload and borrows the machine login — the daemon, the chain and the session spread are unchanged. Because it is a real row it is visible in the credential list and can be pinned, disabled, renamed and DELETED like any key, which is the \"disconnect\" the operator needs. The marker is not a secret: sync never pushes it to a client, the quota page does not count it as a separate account (it is the same account as `cli-login`), and the list labels it \"this machine's login\" with the mask and the copy-key action withheld.\n- Several authorizations run as a POOL with the same selection logic every provider uses: one CLI process per credential, new sessions spread by `sha256(sessionId)`, a failing member force-failed-over, weights setting the proportions, and each credential keeping its own breaker and rate window. To run on ONE account, disable the other rows. Fixes a defect that made a single stored authorization unusable: core passes no `credential` for a one-member chain and the plugin read `credential?.key` only, so such a provider fell back to the machine login — pull and probe worked while the actual request answered 401. It now resolves `credential?.key ?? config.apiKey`.\n- The login check no longer guesses: it asks the daemon first (the CLI's own `auth()`), that answer speaks once it exists, and the file heuristic only covers the state before any attempt; the international edition now counts `.auth/id` as a login record (only `.auth/user` was accepted, so a logged-in install still reported \"no login file\"). The console's checking / logged-in / no-login-found sentences name no binary, and the exact command still comes from the plugin per region. Connecting on a CLI that really is logged out answers an honest 409 instead of a false \"connected\"; the pre-connect hint only hints — it never disables the button, so the escape hatch stays open.\n- The outbound proxy actually works. Inference, probe, model pull and quota all run inside a CLI child process that was never given a proxy, so the gateway's `proxy.includes` / `excludes` split had no effect on qoder-cli (`qoder-models` and `workbuddy` were always correct because they dial through `host.fetch`). The leg is now read from the contract ADR-0022 already defines — `host.egressProxyFor(target, { provider })` — and `verdict.url` goes straight into `startDaemon({ proxy })`; `direct` is `undefined`. One-line mapping, no new host method. Measured: the CLI sends `CONNECT <vendor-host>:443` to the configured endpoint. The leg is part of the daemon cache identity — a child cannot be re-dialled, so a changed split starts a daemon on the new leg — while a login restart keeps the SAME leg, which is about the credential, not the egress. When the split moves, a live session opened under another leg is released at once and the persisted Qoder session id survives, because a transcript is not bound to an egress. A credential-bearing proxy URL is handed over verbatim: ADR-0022 §3 records that combination as UNSUPPORTED (the secret would live outside the ADR-0006 lifecycle) rather than as something core polices.\n- An account can be served without a terminal login: a region reads a personal access token from the gateway's own environment (`QODERCN_PERSONAL_ACCESS_TOKEN` for China, `QODER_PERSONAL_ACCESS_TOKEN` for international). A remote refusal is classified by door: spent credit is 402, an unentitled model 403, a dead login 401, each naming the account and advising the fix for the door it came through.\n- Switching the machine login no longer needs a gateway restart: the daemon cache watches the CLI's own credential files and hands a live daemon the new login through `Daemon.auth()`, restarting on the same binary when the CLI refuses it. The model list is decoupled from account state — the vendor's `isEnabled` rides under `vendor` for observation instead of hiding a model — and idle daemons are reaped after 30 minutes with no caller and no live query (the cap stays 8; a daemon with a live query or a refresh in flight is never stopped).\n- Each edition's card names its own CLI and login directory (the China preset's `keyHint` had been copied verbatim from the international one), and the in-process MCP server's version is read from `plugin.json` instead of a second constant that had gone stale — the manifest is the one place a version is declared."
       }
     }
   ],
@@ -78,8 +47,8 @@
         "en-US": "qodercli executable"
       },
       "desc": {
-        "zh-CN": "国际版 qodercli。留空则用 QODERCLI_PATH，否则用 ~/.qoder/bin/qodercli 下已安装的 CLI。这个 daemon 启动后要重启网关才会换路径。",
-        "en-US": "International qodercli. Empty uses QODERCLI_PATH, then the CLI installed under ~/.qoder/bin/qodercli. Changing the path needs a gateway restart after that daemon has started."
+        "zh-CN": "国际版 qodercli。留空则用 QODERCLI_PATH，否则用 ~/.qoder/bin/qodercli 下已安装的 CLI。在控制台里改路径，下一个请求就按新路径起 daemon；绕过控制台直接改配置文件则需要重启。换登录不需要重启：daemon 会跟着本机 CLI 的凭据文件走。不想在本机登录，就把访问令牌设到网关进程的环境变量 QODER_PERSONAL_ACCESS_TOKEN 里（改它要重启）。",
+        "en-US": "International qodercli. Empty uses QODERCLI_PATH, then the CLI installed under ~/.qoder/bin/qodercli. Saving a different path here starts the next daemon on it; editing the config file behind the console needs a restart. Switching the login needs none: the daemon follows this machine's CLI credential files. To serve an account without a terminal login, put a personal access token in the gateway's environment as QODER_PERSONAL_ACCESS_TOKEN (changing it does need a restart)."
       }
     },
     {
@@ -90,8 +59,8 @@
         "en-US": "qoderclicn executable"
       },
       "desc": {
-        "zh-CN": "中国版 qoderclicn。留空则用 QODERCLICN_PATH，否则用 ~/.qoder-cn/bin/qoderclicn 下已安装的 CLI。找不到时不会退回国际版。",
-        "en-US": "China qoderclicn. Empty uses QODERCLICN_PATH, then the CLI installed under ~/.qoder-cn/bin/qoderclicn. A missing binary does not fall back to the international CLI."
+        "zh-CN": "中国版 qoderclicn。留空则用 QODERCLICN_PATH，否则用 ~/.qoder-cn/bin/qoderclicn 下已安装的 CLI。找不到时不会退回国际版。不想在本机登录，就把访问令牌设到网关进程的环境变量 QODERCN_PERSONAL_ACCESS_TOKEN 里（改它要重启）。",
+        "en-US": "China qoderclicn. Empty uses QODERCLICN_PATH, then the CLI installed under ~/.qoder-cn/bin/qoderclicn. A missing binary does not fall back to the international CLI. To serve an account without a terminal login, put a personal access token in the gateway's environment as QODERCN_PERSONAL_ACCESS_TOKEN (changing it does need a restart)."
       }
     },
     {
@@ -119,8 +88,8 @@
       "baseUrl": "http://127.0.0.1",
       "description": "local qodercli via the official Agent SDK — baseUrl is not dialed",
       "keyHint": {
-        "zh-CN": "先执行 qodercli login",
-        "en-US": "Run qodercli login"
+        "zh-CN": "三种方式任选：本机 qodercli（`~/.qoder`）已登录时直接选「无需凭证」；也可以用浏览器登录一次（不必在终端跑 login，登录后会自动续期），或粘贴访问令牌。多条授权都保留，各自一个 CLI 进程分担负载；只想用一条时把其它行禁用。",
+        "en-US": "Pick any of the three: with this machine's qodercli (`~/.qoder`) already logged in, choose \"no credential\"; or sign in once from the browser (no terminal `login` needed — the sign-in renews itself); or paste an access token. Every authorization is kept, each on its own CLI process so they share the load; to run on ONE account, disable the other rows."
       }
     },
     {
@@ -134,8 +103,8 @@
       "baseUrl": "http://127.0.0.1",
       "description": "local qoderclicn via the official Agent SDK — baseUrl is not dialed",
       "keyHint": {
-        "zh-CN": "先执行 qoderclicn login",
-        "en-US": "Run qoderclicn login"
+        "zh-CN": "三种方式任选：本机 qoderclicn（`~/.qoder-cn`）已登录时直接选「无需凭证」；也可以用浏览器登录一次（不必在终端跑 login，登录后会自动续期），或粘贴中国区的访问令牌。多条授权都保留，各自一个 CLI 进程分担负载；只想用一条时把其它行禁用。",
+        "en-US": "Pick any of the three: with this machine's qoderclicn (`~/.qoder-cn`) already logged in, choose \"no credential\"; or sign in once from the browser (no terminal `login` needed — the sign-in renews itself); or paste a China-region access token. Every authorization is kept, each on its own CLI process so they share the load; to run on ONE account, disable the other rows."
       }
     }
   ],

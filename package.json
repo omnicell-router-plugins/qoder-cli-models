@@ -1,6 +1,6 @@
 {
   "name": "qoder-cli-models",
-  "version": "0.1.6",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "dependencies": {

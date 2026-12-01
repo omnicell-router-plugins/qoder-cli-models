@@ -6,20 +6,40 @@ import type {
   ChatCompletionRequest,
   ChatCompletionResponse,
 } from '../../backend/src/types/openai.js';
-import { BridgeAuthError, BridgeInputError, BridgeTimeoutError } from './errors.js';
+import { BridgeAuthError, BridgeEntitlementError, BridgeInputError, BridgeQuotaError, BridgeTimeoutError } from './errors.js';
 import { SessionHub } from './hub.js';
 import type { BridgeStep, StepDelta } from './session.js';
 
 const STEP_URL = 'http://127.0.0.1/qoder-cli/step';
 
-export function createBridgeProvider(host: ModelServicePluginHost, hub: SessionHub): ChatPluginProvider {
+/**
+ * The credential ONE call runs on.
+ *
+ * Core passes `credential` only when the provider's chain has MORE than one
+ * member (`credential-selection.ts` degenerates a single-credential chain to the
+ * no-prefix path). A two-door provider with exactly one stored key is that
+ * degenerate case — and dropping the key there sent the call to the machine door
+ * instead, so a provider authorized only in the console answered "not logged in on
+ * this machine". The boot-baked `config.apiKey` is the same key (head === baked
+ * key is a boot invariant), so it is the honest fallback: an EMPTY string means
+ * "no OCR credential", which is the plugin's signal to use its own CLI login.
+ */
+export function credentialKeyFor(credentialKey: string | undefined, bakedKey: string | undefined): string | undefined {
+  const passed = credentialKey?.trim();
+  if (passed) return passed;
+  const baked = bakedKey?.trim();
+  return baked ? baked : undefined;
+}
+
+export function createBridgeProvider(host: ModelServicePluginHost, hub: SessionHub, bakedKey?: string): ChatPluginProvider {
   return {
     name: 'qoder-cli',
-    createCompletion: (request, model, ctx, _credential, sessionId) => complete(host, hub, request, model, ctx, sessionId),
-    createStream: async (request, model, ctx, _credential, sessionId) => streamLive(
+    createCompletion: (request, model, ctx, credential, sessionId) =>
+      complete(host, hub, request, model, ctx, credentialKeyFor(credential?.key, bakedKey), sessionId),
+    createStream: async (request, model, ctx, credential, sessionId) => streamLive(
       request.model || model.upstreamModel,
       request.stream_options?.include_usage === true,
-      (emit) => complete(host, hub, request, model, ctx, sessionId, emit),
+      (emit) => complete(host, hub, request, model, ctx, credentialKeyFor(credential?.key, bakedKey), sessionId, emit),
     ),
   };
 }
@@ -30,6 +50,8 @@ async function complete(
   request: ChatCompletionRequest,
   model: ModelRegistration,
   ctx?: UpstreamEventContext,
+  /** The credential core resolved for this call; absent = this machine's CLI login. */
+  secret?: string,
   sessionId?: string,
   onDelta?: (delta: StepDelta) => void,
 ): Promise<ChatCompletionResponse> {
@@ -49,7 +71,7 @@ async function complete(
     model: upstream,
   });
   try {
-    const step = await hub.handle(id, request.messages, request.tools, upstream, onDelta);
+    const step = await hub.handle(id, request.messages, request.tools, upstream, secret, onDelta);
     const completion = completionFromStep(request.model || upstream, step);
     host.upstream.responseOnce(ctx, {
       exchangeId,
@@ -243,6 +265,8 @@ function toUpstream(host: ModelServicePluginHost, err: unknown): Error & { statu
   const message = err instanceof Error ? err.message : String(err);
   const status = err instanceof BridgeInputError ? 400
     : err instanceof BridgeAuthError ? 401
+    : err instanceof BridgeQuotaError ? 402
+    : err instanceof BridgeEntitlementError ? 403
     : err instanceof BridgeTimeoutError ? 504
     : 502;
   return new host.UpstreamError({ message, status, provider: 'qoder-cli' });

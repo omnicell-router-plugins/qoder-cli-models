@@ -40,9 +40,36 @@ describe('modelInfoToDef', () => {
     assert.equal(def.reasoning, undefined);
   });
 
-  it('keeps a disabled row out of the routing pool', () => {
+  it('pulls an account-disabled row clean, keeping the vendor flag for observation only', () => {
     const def = modelInfoToDef({ ...flash, isEnabled: false });
-    assert.equal(def.disabled, true);
+    assert.equal('disabled' in def, false);
+    assert.deepEqual(def.vendor, { price_factor: 0.1, scene: 'chat', isEnabled: false });
+  });
+});
+
+// The window is the vendor's designated tier, NOT its prompt cap. When a daemon
+// row omits `defaultContextWindow` but still lists the available tiers, the
+// largest tier is the honest window (the rule the CLI's own deriveModelConfig
+// uses). Guessing `context` from `input` is forbidden by catalog-def iron rule 4.
+describe('modelInfoToDef — context window resolution', () => {
+  it('uses the vendor-designated default window over maxInputTokens', () => {
+    const def = modelInfoToDef({ value: 'm', maxInputTokens: 180_000, defaultContextWindow: 200_000 });
+    assert.deepEqual(def.limit, { context: 200_000, input: 180_000 });
+  });
+
+  it('falls back to the largest available window when the daemon omits the default', () => {
+    const def = modelInfoToDef({
+      value: 'm',
+      maxInputTokens: 180_000,
+      availableContextWindows: [200_000, 400_000, 1_000_000],
+    });
+    assert.deepEqual(def.limit, { context: 1_000_000, input: 180_000 });
+  });
+
+  it('leaves context absent (never infers it from input) when no window info exists', () => {
+    const def = modelInfoToDef({ value: 'm', maxInputTokens: 131_072 });
+    assert.deepEqual(def.limit, { input: 131_072 });
+    assert.equal((def.limit as Record<string, number>).context, undefined);
   });
 });
 
@@ -78,6 +105,14 @@ describe('pullBridgeModels', () => {
     assert.equal(result.httpStatus, 401);
     assert.equal(result.body.authHint, true);
     assert.deepEqual(host.written, []);
+  });
+
+  it('clears a stale def-level hide on an already-defined model', async () => {
+    const host = fakeHost({ 'qmodel/flash': { name: 'Flash', disabled: true } });
+    const result = await pullBridgeModels(host, async () => [flash], 'qoder-cli', {});
+    assert.equal(result.body.cleared, 1);
+    assert.equal(result.body.pulled, 0);
+    assert.deepEqual(host.written, ['qoder-cli:qmodel/flash']);
   });
 });
 

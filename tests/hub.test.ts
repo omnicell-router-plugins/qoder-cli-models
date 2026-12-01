@@ -72,6 +72,91 @@ describe('SessionHub', () => {
     }
   });
 
+  it('releases the live query when the machine login switches account, and never resumes the old transcript', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qoder-cli-hub-'));
+    try {
+      const map = new SessionMap(join(dir, 'sessions.json'), 10);
+      const idOf = ['00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000b2'];
+      const log: string[] = [];
+      let opened = 0;
+      let account = 'user-a';
+      const stamper: SessionOpener = {
+        async open(spec) {
+          const stamp = idOf[opened++] ?? idOf[0]!;
+          spec.onQoderSessionId?.(stamp);
+          log.push(`open:${spec.model}:${contentText(spec.firstUser)}:${spec.system}:${spec.tools.map((tool) => tool.name).join('+')}:${spec.resume ?? ''}`);
+          const session = new FakeSession(log);
+          return { session, first: session.pushUser(spec.firstUser) };
+        },
+      };
+      const hub = new SessionHub(stamper, () => ({ cwd: 'C:\\work', timeoutMs: 0, sessionMap: map, account: async () => account }));
+      await hub.handle('sess-1', [{ role: 'user', content: 'first' }], [], 'm');
+      await map.flushed();
+      assert.equal(map.resumeId('intl:sess-1', 'user-a'), idOf[0]);
+
+      // `qoderclicn login` under another account between two turns of one session.
+      account = 'user-b';
+      await hub.handle('sess-1', [
+        { role: 'user', content: 'first' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'second' },
+      ], [], 'm');
+      // The query opened under the old login is closed, not pushed to.
+      assert.ok(log.includes('close'));
+      const opens = log.filter((line) => line.startsWith('open:'));
+      assert.equal(opens.length, 2);
+      // A foreign transcript is not resumed: the new login seeds from the client.
+      assert.equal(opens[1]!.endsWith('::'), true);
+      assert.match(opens[1] ?? '', /User:\nsecond/);
+      await map.flushed();
+      assert.equal(map.resumeId('intl:sess-1', 'user-b'), idOf[1]);
+      // The old account keeps its own transcript, so switching back resumes it.
+      assert.equal(map.resumeId('intl:sess-1', 'user-a'), idOf[0]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps two credentials on one session apart, and shares one persisted binding', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qoder-cli-hub-'));
+    try {
+      const map = new SessionMap(join(dir, 'sessions.json'), 10);
+      const idOf = ['00000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-0000000000b2'];
+      const log: string[] = [];
+      let opened = 0;
+      const stamper: SessionOpener = {
+        async open(spec) {
+          spec.onQoderSessionId?.(idOf[opened++]!);
+          log.push(`open:${contentText(spec.firstUser)}:${spec.resume ?? ''}`);
+          const session = new FakeSession(log);
+          return { session, first: session.pushUser(spec.firstUser) };
+        },
+      };
+      // The account is a property of the credential that made the call.
+      const hub = new SessionHub(stamper, () => ({
+        cwd: 'C:\\work',
+        timeoutMs: 0,
+        sessionMap: map,
+        account: async (secret?: string) => (secret ? 'user-b' : 'user-a'),
+      }));
+
+      await hub.handle('sess-1', [{ role: 'user', content: 'one' }], [], 'm');
+      // The same OCR session, now served by a credential added in the console: a
+      // different live query, because one CLI process belongs to one account.
+      await hub.handle('sess-1', [{ role: 'user', content: 'two' }], [], 'm', 'QODERCN_live_token');
+      const opens = log.filter((line) => line.startsWith('open:'));
+      assert.equal(opens.length, 2, 'two credentials never share one live query');
+      assert.equal(opens[1]?.endsWith(':'), true, 'the console credential seeds its own transcript rather than resuming the machine login\'s');
+      await map.flushed();
+      // One binding per account under the session's own key: moving the session
+      // back to the terminal login resumes what that login wrote.
+      assert.equal(map.resumeId('intl:sess-1', 'user-a'), idOf[0]);
+      assert.equal(map.resumeId('intl:sess-1', 'user-b'), idOf[1]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('seeds the transcript instead of resuming when tool results arrive without a live query', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'qoder-cli-hub-'));
     try {

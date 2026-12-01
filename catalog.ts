@@ -1,6 +1,6 @@
 import type { ModelServicePluginHost } from '../../backend/src/plugins/types.js';
 import { toOcrDef, type VendorCapabilities, type VendorReasoning } from '../../backend/src/plugins/catalog-def.js';
-import { BridgeAuthError } from './errors.js';
+import { BridgeAuthError, BridgeEntitlementError } from './errors.js';
 
 /**
  * The fields `daemon.getModels()` publishes that this plugin is willing to
@@ -21,6 +21,8 @@ export interface BridgeModelInfo {
   defaultEffort?: string;
   supportsDisabled?: boolean;
   defaultContextWindow?: number;
+  /** Supported configurable window sizes; the largest is the fallback when no default is designated. */
+  availableContextWindows?: number[];
   scene?: string;
 }
 
@@ -49,12 +51,25 @@ export function modelInfoToDef(row: BridgeModelInfo): Record<string, unknown> {
   if (reasoning) caps.reasoning = reasoning;
   if (row.isVl === true) caps.inputModalities = ['text', 'image'];
   const limit: NonNullable<VendorCapabilities['limit']> = {};
-  if (positive(row.defaultContextWindow)) limit.context = row.defaultContextWindow;
+  // `defaultContextWindow` is the vendor's designated tier; `maxInputTokens` is
+  // a DIFFERENT fact (the prompt cap). When the daemon omits the default but
+  // still lists `availableContextWindows`, the largest listed tier is the
+  // honest window — the same rule the CLI's own `deriveModelConfig` applies
+  // (`Math.max(...available_context_windows)`). Without either, `context` stays
+  // ABSENT: catalog-def.ts iron rule 4 forbids inventing it from `input`.
+  const window =
+    positive(row.defaultContextWindow) === true
+      ? row.defaultContextWindow
+      : largestWindow(row.availableContextWindows);
+  if (positive(window)) limit.context = window;
   if (positive(row.maxInputTokens)) limit.input = row.maxInputTokens;
   if (positive(row.maxOutputTokens)) limit.output = row.maxOutputTokens;
   if (Object.keys(limit).length > 0) caps.limit = limit;
-  if (row.isEnabled === false) caps.disabled = true;
+  // `isEnabled` is account STATE, not catalog truth — whether a model works is
+  // proven by calling it. It rides along under `vendor` for observability only
+  // and never becomes a def-level hide.
   const vendor: Record<string, unknown> = {};
+  if (typeof row.isEnabled === 'boolean') vendor.isEnabled = row.isEnabled;
   if (typeof row.priceFactor === 'number' && Number.isFinite(row.priceFactor)) vendor.price_factor = row.priceFactor;
   if (row.scene) vendor.scene = row.scene;
   if (Object.keys(vendor).length > 0) caps.vendor = vendor;
@@ -76,6 +91,13 @@ function positive(value: number | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
+/** Largest listed `availableContextWindows` tier, or undefined when none is usable. */
+function largestWindow(windows: number[] | undefined): number | undefined {
+  if (!Array.isArray(windows)) return undefined;
+  const usable = windows.filter((n) => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  return usable.length > 0 ? Math.max(...usable) : undefined;
+}
+
 export async function pullBridgeModels(
   host: ModelServicePluginHost,
   listModels: () => Promise<BridgeModelInfo[]>,
@@ -92,6 +114,11 @@ export async function pullBridgeModels(
     if (err instanceof BridgeAuthError) {
       return { httpStatus: 401, body: { success: false, authHint: true, error: err.message } };
     }
+    // A plan refusal is not a reachability problem: reporting it as
+    // `pull_unreachable` would send the operator to check the proxy.
+    if (err instanceof BridgeEntitlementError) {
+      return { httpStatus: 403, body: { success: false, reasonCode: 'pull_forbidden', error: err.message } };
+    }
     return {
       httpStatus: 502,
       body: { success: false, reasonCode: 'pull_unreachable', cause: err instanceof Error ? err.message : String(err) },
@@ -106,14 +133,30 @@ export async function pullBridgeModels(
   );
   const existing = host.pull.getModelDefs(id);
   const pullable = matched.filter((row) => !(String(row.id) in existing));
+  // `disabled` on a def is legacy residue (an earlier mapping encoded the
+  // account's `isEnabled` flag there; current pulls never write one). Clear it
+  // on already-defined models so a stale hide cannot outlive its cause.
+  // Operator hides live in the catalog override store and still win.
+  const staleHides = matched.filter((row) => (existing as Record<string, any>)[String(row.id)]?.disabled === true);
   if (opts.dryRun) {
-    return { httpStatus: 200, body: { status: 'ok', live: true, matched: matched.length, pullable: pullable.length, models: pullable } };
+    return {
+      httpStatus: 200,
+      body: { status: 'ok', live: true, matched: matched.length, pullable: pullable.length, cleared: staleHides.length, models: pullable },
+    };
   }
   let pulled = 0;
   for (const row of pullable) {
     const result = host.pull.upsertModel(id, String(row.id), host.pull.catalogToDef(row));
     if (!result.success) return { httpStatus: 400, body: result };
     pulled++;
+  }
+  let cleared = 0;
+  for (const row of staleHides) {
+    const next = { ...((existing as Record<string, any>)[String(row.id)] ?? {}) };
+    delete next.disabled;
+    const result = host.pull.upsertModel(id, String(row.id), next);
+    if (!result.success) return { httpStatus: 400, body: result };
+    cleared++;
   }
   return {
     httpStatus: 200,
@@ -123,6 +166,7 @@ export async function pullBridgeModels(
       live: true,
       matched: matched.length,
       pullable: pullable.length,
+      cleared,
       pulled,
       skipped: matched.length - pullable.length,
     },

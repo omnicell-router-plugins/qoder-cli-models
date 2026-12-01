@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { checkCliQuota, quotaFromUsage } from '../quota.js';
+import { credentialFor } from '../credential.js';
 
 describe('CLI quota', () => {
   it('derives remaining from the credit legs and skips an unavailable org package', () => {
@@ -40,5 +41,21 @@ describe('CLI quota', () => {
     if (outcome.ok) return;
     assert.equal(outcome.reason, 'auth');
     assert.match(outcome.http?.detail ?? '', /qoderclicn login/);
+  });
+
+  it('reports an expired console authorization as the credential it is', async () => {
+    // "Run `qoderclicn login`" would send the operator to a terminal that has
+    // nothing to do with this credential: it was added in the console.
+    const outcome = await checkCliQuota({ providerId: 'qoder-cli-cn', key: 'dt-expired' }, 'cn', async () => ({
+      authed: false,
+      credential: credentialFor('cn', 'dt-expired'),
+      error: 'the stored browser authorization expired on 2026-11-20',
+    }));
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.equal(outcome.reason, 'auth');
+    assert.match(outcome.http?.detail ?? '', /expired on 2026-11-20/);
+    assert.match(outcome.http?.detail ?? '', /credential for this provider in the console/);
+    assert.doesNotMatch(outcome.http?.detail ?? '', /qoderclicn login/);
   });
 });

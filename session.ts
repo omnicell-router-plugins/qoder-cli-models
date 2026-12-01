@@ -71,6 +71,17 @@ export interface OpenSpec {
   cwd: string;
   region: BridgeRegion;
   cliPath?: string;
+  /**
+   * The credential core resolved for this request — a console key or nothing.
+   * Nothing means this machine's CLI login (or the region's environment token).
+   */
+  credential?: string;
+  /**
+   * The operator's outbound leg for this region, read from `host.egressProxyFor`:
+   * `undefined` = direct. A CLI child cannot change where it dials after it starts, so
+   * this has to reach the daemon at open time.
+   */
+  proxy?: string;
   firstUser: BridgeContent;
   /** Qoder session UUID to continue. Absent on the first open of an OCR session. */
   resume?: string;
