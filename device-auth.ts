@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { ModelServicePluginHost } from '../../backend/src/plugins/types.js';
+import type { PluginEgressMode } from '../../backend/src/utils/proxy.js';
 import { dropBundle, loadBundle, loadDeviceMachineId, needsRefresh, saveBundle, type DeviceBundle } from './device-bundle.js';
 import type { BridgeRegion } from './cli-path.js';
 
@@ -44,6 +45,20 @@ const DEVICE_UA = 'qoder/1.1.86-hotfix.17';
 /** The CLI gives the human five minutes to finish the browser step. */
 const DEVICE_FLOW_TIMEOUT_MS = 5 * 60_000;
 const DEVICE_REQUEST_TIMEOUT_MS = 20_000;
+
+/**
+ * This package's outbound-leg switch, as the console stores it (ADR-0022
+ * amendment — core injects the `egress` row into every package that owns
+ * traffic). The sign-in dials below are the only requests this package makes
+ * in process (the CLI child owns inference), and they belong on the same leg
+ * as the operator chose for everything else, so the switch is threaded through
+ * both of them rather than the split alone deciding.
+ */
+function egressMode(): PluginEgressMode {
+  // A missing host means "no switch to read" — `inherit`, never a throw.
+  const value = host?.config?.().egress;
+  return value === 'proxy' || value === 'direct' ? value : 'inherit';
+}
 
 const PKCE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
 
@@ -164,7 +179,7 @@ export async function pollDeviceLogin(providerId: string, region: BridgeRegion):
     res = await host.fetch(devicePollUrl(region, login.nonce, login.verifier), {
       headers: { accept: 'application/json', 'user-agent': DEVICE_UA },
       signal: AbortSignal.timeout(DEVICE_REQUEST_TIMEOUT_MS),
-    }, { provider: providerId });
+    }, { provider: providerId }, egressMode());
   } catch (err) {
     return { done: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -215,7 +230,7 @@ export async function resolveDeviceToken(
       headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': DEVICE_UA },
       body: JSON.stringify({ refresh_token: stored.refreshToken, machine_id: loadDeviceMachineId(home) }),
       signal: AbortSignal.timeout(DEVICE_REQUEST_TIMEOUT_MS),
-    }, provider ? { provider } : undefined);
+    }, provider ? { provider } : undefined, egressMode());
   } catch {
     // Transport trouble is not a credential verdict: serve the old token and let
     // the vendor's answer, not the network, decide what the refusal is.

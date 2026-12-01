@@ -1,7 +1,7 @@
 {
   "id": "qoder-cli-models",
   "name": "Qoder CLI",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "apiVersion": 2,
   "type": "model-service",
   "state": ["plugins/qoder-cli-auth.json", "plugins/qoder-cli-models-sessions.json"],
@@ -13,6 +13,14 @@
     "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login — or a browser sign-in from the console, or a pasted access token, several of them if you like. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire."
   },
   "changelog": [
+    {
+      "version": "0.8.1",
+      "date": "2026-12-01",
+      "notes": {
+        "zh-CN": "- 补齐出站开关遗漏的两处拨号：浏览器登录的**轮询**与**静默刷新**在 0.8.0 里仍然只传了 provider 匹配键、没传 `egress`，所以「强制直连 / 强制代理」对这两个请求不生效——它们恰恰是登录环节里唯一真正出网的两步。现在两处都读同一格开关，与推理、拉目录、额度查询一致。\n- 未注入 host 或开关值非法时一律按 `inherit` 降级，不再抛错（这两个函数也会被纯单测直接调用）。",
+        "en-US": "- Close two dials the leg switch had missed: the browser sign-in's POLL and its silent REFRESH still passed only the provider match key and no `egress` in 0.8.0, so \"force direct\" / \"force proxy\" did not reach them — and they are the only two steps of sign-in that actually leave the machine. Both now read the same switch as inference, model pulls and quota reads.\n- A missing host or an unrecognized value degrades to `inherit` instead of throwing; both functions are also called directly by unit tests."
+      }
+    },
     {
       "version": "0.8.0",
       "date": "2026-12-01",
