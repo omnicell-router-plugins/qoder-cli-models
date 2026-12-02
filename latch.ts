@@ -83,6 +83,21 @@ export class ToolLatch {
     return this.slots.filter((slot) => slot.delivered && !slot.settled).map((slot) => slot.id);
   }
 
+  /**
+   * The model turn is over, so nothing still held here can reach the client
+   * anymore: a handler whose call was never announced, a result stored for a
+   * handler that never entered, or a call the harness will never answer. Left
+   * alone they park the session — and every request queued behind it — until
+   * the step timeout. Release them with an error and forget the batch.
+   */
+  dropTurnState(err: Error): void {
+    this.failParked(err);
+    this.slots = [];
+    this.text = null;
+    this.owned = null;
+    this.open = false;
+  }
+
   arm(tools: ExpectedCall[], text: string | null, ownedNames?: ReadonlySet<string>): void {
     if (!this.open) {
       if (tools.length === 0) return;
@@ -147,6 +162,11 @@ export class ToolLatch {
   /** Handlers that have not been handed to the client yet. Already-delivered calls stay. */
   failUnarmed(err: Error): void {
     const failed = this.unmatched.splice(0);
+    // A handler can be bound to a call that was never released to the client
+    // (a builtin the deny list missed, or a call from a turn the harness never
+    // saw). Dropping the slot without resolving it leaves the CLI — and the
+    // turn — parked on a promise nobody will settle.
+    const dropped = this.slots.filter((slot) => !slot.delivered);
     this.slots = this.slots.filter((slot) => slot.delivered);
     this.text = null;
     if (this.slots.length === 0) {
@@ -154,6 +174,12 @@ export class ToolLatch {
       this.open = false;
     }
     for (const handler of failed) handler.resolve(errorResult(err));
+    for (const slot of dropped) {
+      const resolve = slot.resolve;
+      slot.resolve = null;
+      slot.result = null;
+      resolve?.(errorResult(err));
+    }
   }
 
   failParked(err: Error): void {

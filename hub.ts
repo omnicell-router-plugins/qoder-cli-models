@@ -13,6 +13,14 @@ import type { BridgeContent, BridgeSession, BridgeStep, SessionOpener, StepDelta
  */
 const LIVE_IDLE_MS = 30 * 60_000;
 const LIVE_SLOT_LIMIT = 256;
+/**
+ * How long a step may go without a single SDK frame before it is treated as
+ * wedged. A working turn keeps producing `stream_event` frames — text,
+ * reasoning, tool-input JSON — so silence means the CLI is not going to
+ * answer. Without this, a lost `result` frame parks the session (and every
+ * request queued behind it) for the whole provider timeout.
+ */
+const STEP_IDLE_TIMEOUT_MS = 3 * 60_000;
 
 interface Slot {
   fingerprint: string;
@@ -56,6 +64,12 @@ export interface HubOptions {
   idleMs?: number;
   /** Cap on live queries. Defaults to LIVE_SLOT_LIMIT; 0 disables the cap. */
   maxSlots?: number;
+  /**
+   * How long a step may go without a single SDK frame before it is abandoned,
+   * in ms. Defaults to STEP_IDLE_TIMEOUT_MS; a test lowers it rather than
+   * waiting three minutes for the watchdog.
+   */
+  stepIdleMs?: number;
 }
 
 /**
@@ -271,9 +285,17 @@ export class SessionHub {
     session: BridgeSession,
     onDelta?: (delta: StepDelta) => void,
   ): Promise<BridgeStep> {
-    session.setDeltaListener(onDelta ?? null);
+    // Every frame renews the idle window; a silent stream is what a wedged
+    // session looks like, and it must not hold the session's queue open until
+    // the hard provider timeout.
+    const idleMs = this.options().stepIdleMs ?? STEP_IDLE_TIMEOUT_MS;
+    const watch = withStepTimeout(step, Math.min(timeoutMs, idleMs), timeoutMs, () =>
+      session.interrupt(),
+    );
+    session.setDeltaListener(onDelta ? (delta) => { watch.progress(); onDelta(delta); } : null);
+    session.setProgressListener?.(watch.progress);
     try {
-      return await withTimeout(step, timeoutMs, () => session.interrupt());
+      return await watch.promise;
     } catch (err) {
       // A timed-out or broken live query is not reusable. The persisted Qoder
       // id stays, so the next user message resumes the transcript. An input
@@ -284,6 +306,7 @@ export class SessionHub {
       throw err;
     } finally {
       session.setDeltaListener(null);
+      session.setProgressListener?.(null);
     }
   }
 
@@ -478,27 +501,70 @@ function isStaleResume(err: unknown): boolean {
   return /resume|session/i.test(err.message) && /not found|unknown|missing|reject|invalid|no such|failed/i.test(err.message);
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => void): Promise<T> {
-  if (!(ms > 0)) return p;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (fn: () => void) => {
+/**
+ * Race a step against two clocks: an INACTIVITY window the session renews
+ * with every frame it emits, and the operator's hard provider timeout. No
+ * timer at all when the caller disabled timeouts (`ms <= 0`), which is what
+ * the hub's tests do.
+ */
+function withStepTimeout<T>(
+  p: Promise<T>,
+  idleMs: number,
+  hardMs: number,
+  onTimeout: () => void,
+): { promise: Promise<T>; progress: () => void } {
+  let settled = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let hardTimer: ReturnType<typeof setTimeout> | undefined;
+  let renew = (): void => undefined;
+  const promise = new Promise<T>((resolve, reject) => {
+    const clear = (): void => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (hardTimer) clearTimeout(hardTimer);
+      idleTimer = undefined;
+      hardTimer = undefined;
+    };
+    const expire = (ms: number, idle: boolean): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      fn();
-    };
-    const timer = setTimeout(() => {
+      clear();
       try {
         onTimeout();
       } catch {
-        /* the timer still wins if interrupt itself throws */
+        /* the timeout still wins if interrupt itself throws */
       }
-      finish(() => reject(new BridgeTimeoutError(`qoder-cli timed out after ${ms}ms`)));
-    }, ms);
+      reject(
+        new BridgeTimeoutError(
+          idle ? `qoder-cli sent nothing for ${ms}ms; the step was abandoned` : `qoder-cli timed out after ${ms}ms`,
+        ),
+      );
+    };
+    const armIdle = (): void => {
+      if (settled || !(idleMs > 0)) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => expire(idleMs, true), idleMs);
+      (idleTimer as { unref?: () => void }).unref?.();
+    };
+    renew = armIdle;
+    armIdle();
+    if (hardMs > 0) {
+      hardTimer = setTimeout(() => expire(hardMs, false), hardMs);
+      (hardTimer as { unref?: () => void }).unref?.();
+    }
     p.then(
-      (value) => finish(() => resolve(value)),
-      (err) => finish(() => reject(err)),
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clear();
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clear();
+        reject(err);
+      },
     );
   });
+  return { promise, progress: () => renew() };
 }

@@ -101,6 +101,48 @@ export function deviceRefreshUrl(region: BridgeRegion): string {
   return `${HOSTS[region].gateway}/api/v1/deviceToken/refresh`;
 }
 
+const USER_INFO_TIMEOUT_MS = 5_000;
+/** Credential labels are display names; the store caps them at 80 chars. */
+const MAX_CREDENTIAL_LABEL_LENGTH = 80;
+
+/** The account's own profile on the exchange gateway. */
+export function deviceUserInfoUrl(region: BridgeRegion): string {
+  return `${HOSTS[region].gateway}/api/v1/userinfo`;
+}
+
+/**
+ * The name a NEW credential row starts with: the account's display `name`,
+ * falling back to `email`. The `username`/`id` fields are id-like (or an
+ * opaque handle) and would name the row something the operator cannot
+ * recognize, so they are deliberately never consulted.
+ */
+export function accountLabelFromUserInfo(raw: unknown): string | undefined {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  for (const candidate of [obj.name, obj.email]) {
+    const text = stringField(candidate)?.replace(/\s+/g, ' ').trim();
+    if (text) return text.slice(0, MAX_CREDENTIAL_LABEL_LENGTH);
+  }
+  return undefined;
+}
+
+/**
+ * Best-effort profile read after a successful sign-in. Naming is advisory:
+ * any failure (network, non-2xx, malformed body) leaves the label undefined so
+ * the sign-in still completes.
+ */
+async function fetchAccountLabel(region: BridgeRegion, token: string, providerId: string): Promise<string | undefined> {
+  try {
+    const res = await host.fetch(deviceUserInfoUrl(region), {
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json', 'user-agent': DEVICE_UA },
+      signal: AbortSignal.timeout(USER_INFO_TIMEOUT_MS),
+    }, { provider: providerId }, egressMode());
+    if (!res.ok) return undefined;
+    return accountLabelFromUserInfo(await res.json());
+  } catch {
+    return undefined;
+  }
+}
+
 function stringField(raw: unknown): string | undefined {
   return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
 }
@@ -151,6 +193,22 @@ async function readJson(res: Response): Promise<unknown> {
   }
 }
 
+export type DeviceLoginPollResult = { done: boolean; error?: string; token?: string; label?: string };
+
+/**
+ * One in-flight poll per provider. The console's timer fires without awaiting
+ * the previous answer, and the profile read after a completed handshake adds
+ * latency in which an overlapping call would otherwise find the pending
+ * session already gone and report it as "no session in flight".
+ */
+const polling = new Map<string, Promise<DeviceLoginPollResult>>();
+/**
+ * The finished handshake's answer, replayed to overlapping callers until the
+ * next `start` clears it. Without this, the call that arrives between "pending
+ * deleted" and "done returned" would be told the session never existed.
+ */
+const completed = new Map<string, DeviceLoginPollResult>();
+
 /** Begin a console sign-in for one provider; returns the browser URL. */
 export async function startDeviceLogin(providerId: string, region: BridgeRegion): Promise<{ authUrl: string }> {
   const { verifier } = pkcePair();
@@ -158,6 +216,7 @@ export async function startDeviceLogin(providerId: string, region: BridgeRegion)
   const machineId = loadDeviceMachineId(host.ocrHome());
   const login: PendingLogin = { nonce, verifier, expiresAt: Date.now() + DEVICE_FLOW_TIMEOUT_MS };
   pending.set(providerId, login);
+  completed.delete(providerId);
   return { authUrl: deviceAuthUrl(region, login, machineId) };
 }
 
@@ -166,8 +225,9 @@ export async function startDeviceLogin(providerId: string, region: BridgeRegion)
  * not finished; `done: true` carries the token core writes into the store. The
  * refreshable bundle is persisted here, keyed by that same token, so the daemon
  * started on this credential can renew it without another browser round-trip.
+ * The account's display name rides along as an advisory `label` for a NEW row.
  */
-export async function pollDeviceLogin(providerId: string, region: BridgeRegion): Promise<{ done: boolean; error?: string; token?: string }> {
+async function pollDeviceLoginOnce(providerId: string, region: BridgeRegion): Promise<DeviceLoginPollResult> {
   const login = pending.get(providerId);
   if (!login) return { done: false, error: 'no web-login session in flight — click the sign-in button again' };
   if (Date.now() > login.expiresAt) {
@@ -192,15 +252,37 @@ export async function pollDeviceLogin(providerId: string, region: BridgeRegion):
     return { done: false, error: err instanceof Error ? err.message : String(err) };
   }
   if (!bundle) return { done: false, error: 'Qoder device-login poll returned no token' };
-  pending.delete(providerId);
+  // A concurrent `start` may have replaced this session while the handshake was
+  // completing; only clear the one this poll actually consumed.
+  if (pending.get(providerId) === login) pending.delete(providerId);
   // Keyed by the token CORE will store, so the daemon opened on that key finds it.
   saveBundle(host.ocrHome(), region, bundle.token, bundle);
-  return { done: true, token: bundle.token };
+  const label = await fetchAccountLabel(region, bundle.token, providerId);
+  return { done: true, token: bundle.token, ...(label ? { label } : {}) };
+}
+
+export async function pollDeviceLogin(providerId: string, region: BridgeRegion): Promise<DeviceLoginPollResult> {
+  const reported = completed.get(providerId);
+  if (reported) return reported;
+  const inflight = polling.get(providerId);
+  if (inflight) return inflight;
+  const run = pollDeviceLoginOnce(providerId, region).then((result) => {
+    if (result.done) completed.set(providerId, result);
+    return result;
+  });
+  polling.set(providerId, run);
+  try {
+    return await run;
+  } finally {
+    if (polling.get(providerId) === run) polling.delete(providerId);
+  }
 }
 
 /** Forget a pending sign-in (the console dialog was closed). */
 export function cancelDeviceLogin(providerId: string): void {
   pending.delete(providerId);
+  polling.delete(providerId);
+  completed.delete(providerId);
 }
 
 /**

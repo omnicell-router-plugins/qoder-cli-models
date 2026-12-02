@@ -54,8 +54,35 @@ const BUILTIN_TOOLS = [
   'mcp_list', 'mcp_call', 'mcp_get',
 ];
 
+/**
+ * Stops that end the model step. `tool_use` hands the turn to the tools and
+ * `pause_turn` asks the CLI to continue; neither is an answer on its own.
+ */
+const TERMINAL_STOPS = new Set(['end_turn', 'max_tokens', 'stop_sequence', 'refusal']);
+
+/**
+ * Per-request usage carried by the assistant snapshot. It lets a step be
+ * answered from the model's terminal stop without waiting for the CLI's
+ * `result` frame; that frame remains the meter when no snapshot usage is given.
+ */
+function usageOfAssistant(message: { [key: string]: unknown }) {
+  const inner = message.message;
+  const usage = inner && typeof inner === 'object' ? (inner as { usage?: unknown }).usage : undefined;
+  return usageFromSdk(usage as Parameters<typeof usageFromSdk>[0]);
+}
+
 /** The daemon the cache holds. Exported so a test can type a fake against it. */
 export type Daemon = Awaited<ReturnType<typeof startDaemon>>;
+
+/**
+ * The slice of the SDK query a live session drives: the message stream plus the
+ * two control calls. Narrower than the SDK's `Query` so a test can feed frames
+ * without a CLI process.
+ */
+export interface SessionStream extends AsyncIterable<unknown> {
+  interrupt(): Promise<unknown>;
+  close(): Promise<unknown>;
+}
 
 /**
  * One CLI binary under one credential, the daemon it owns, and the account that
@@ -592,7 +619,7 @@ export async function openSdkSession(spec: OpenSpec): Promise<{ session: BridgeS
   return { session, first: session.firstStep() };
 }
 
-class SdkBridgeSession implements BridgeSession {
+export class SdkBridgeSession implements BridgeSession {
   private readonly latch = new ToolLatch();
   private readonly inbox = new PromptInbox();
   /** Which CLI owns this session, so a refusal can name the right `login` command. */
@@ -609,20 +636,46 @@ class SdkBridgeSession implements BridgeSession {
   /** Set while the credit read behind a pricing refusal is in flight. */
   private failing = false;
   private deltaListener: ((delta: StepDelta) => void) | null = null;
-  private readonly q: ReturnType<typeof query>;
+  /** Heartbeat for the hub's idle watchdog: every frame proves the CLI is alive. */
+  private progressListener: (() => void) | null = null;
+  private readonly q: SessionStream;
   private waiter: Deferred<BridgeStep> | null = null;
   private buffered: BridgeStep | null = null;
   private failed: Error | null = null;
   private pendingText: string | null = null;
-  /** Set by interrupt so the late result of the cancelled turn is not the next step. */
+  /**
+   * The model's own turn boundary (`assistant.message.stop_reason`) is the
+   * authoritative completion signal: a terminal stop ends this step whether or
+   * not the CLI's bookkeeping `result` frame ever follows. Set when a step
+   * reaches the client and reset when the next step starts, so one step can
+   * never be delivered twice.
+   */
+  private stepAnswered = false;
+  /**
+   * Whether this CLI has ever ended an assistant message with a terminal stop.
+   * Once it has, the stream itself is authoritative and every `result` frame is
+   * telemetry. A per-turn counter cannot be used here: a single lost result
+   * desynchronises it forever, so later error frames would be misattributed.
+   * A CLI that never sends a terminal stop keeps the `result` fallback.
+   */
+  private sawTerminalStop = false;
+  /** Set by interrupt so the cancelled turn's leftover frames cannot answer a step. */
   private suppress = false;
+  /**
+   * Set by interrupt: a `result` frame arriving before the next terminal stop
+   * belongs to the cancelled turn, so it is bookkeeping rather than an answer.
+   * `sawTerminalStop` cannot cover this case yet — the interrupted turn may not
+   * have reached its stop — and a per-turn counter would desynchronise on a
+   * lost frame. Cleared once the next terminal stop delivers a step.
+   */
+  private ignoreResults = false;
   private readonly opened: Promise<BridgeStep>;
   private notedSession = false;
   private readonly onQoderSessionId: ((id: string) => void) | undefined;
   private readonly batch = new ToolBatch();
   private readonly ownedNames: Set<string>;
 
-  constructor(spec: OpenSpec, entry: DaemonEntry) {
+  constructor(spec: OpenSpec, entry: DaemonEntry, stream?: SessionStream) {
     this.region = spec.region;
     this.daemon = entry.daemon;
     this.account = entry.account;
@@ -638,7 +691,7 @@ class SdkBridgeSession implements BridgeSession {
     // is pushed into it; it is not a second streamInput(), which would close
     // stdin again when that iterable ended.
     this.inbox.push(spec.firstUser);
-    this.q = query({
+    this.q = stream ?? query({
       prompt: this.inbox,
       options: {
       daemon: this.daemon,
@@ -691,6 +744,10 @@ class SdkBridgeSession implements BridgeSession {
     this.deltaListener = listener;
   }
 
+  setProgressListener(listener: (() => void) | null): void {
+    this.progressListener = listener;
+  }
+
   pushUser(content: BridgeContent): Promise<BridgeStep> {
     const step = this.expectStep();
     this.inbox.push(content);
@@ -709,6 +766,7 @@ class SdkBridgeSession implements BridgeSession {
 
   interrupt(): void {
     this.suppress = true;
+    this.ignoreResults = true;
     void this.q.interrupt().catch(() => undefined);
     const err = new Error('qoder-cli interrupted the in-flight step');
     this.cancelWait(err);
@@ -733,6 +791,7 @@ class SdkBridgeSession implements BridgeSession {
 
   private onMessage(message: unknown): void {
     if (!message || typeof message !== 'object') return;
+    this.progressListener?.();
     const row = message as Record<string, unknown>;
     this.noteSession(row);
     if (row.type === 'assistant') {
@@ -775,8 +834,30 @@ class SdkBridgeSession implements BridgeSession {
       this.armClosed(this.batch.add(parsed.tools, parsed.text, assistantStop(message)));
       return;
     }
-    if (parsed.text) this.pendingText = parsed.text;
-    this.armClosed(this.batch.add([], null, assistantStop(message)));
+    const stop = assistantStop(message);
+    const terminal = stop !== null && TERMINAL_STOPS.has(stop);
+    if (terminal) this.sawTerminalStop = true;
+    // Text on an already-answered step belongs to a turn whose answer is out;
+    // keeping it would let it leak into the next request.
+    if (parsed.text && !this.stepAnswered) this.pendingText = parsed.text;
+    const closed = this.batch.add([], null, stop);
+    this.armClosed(closed);
+    // A streamed tool batch this snapshot closed is the step: the latch's own
+    // delivery answered the request, and the turn is not over yet.
+    if (closed) return;
+    if (!terminal || this.stepAnswered) return;
+    // A call the harness has not answered yet still owns this turn; answering
+    // with text would strand that result.
+    if (this.latch.pendingIds().length > 0) return;
+    this.latch.dropTurnState(new Error('the turn ended before this tool call was answered'));
+    this.batch.take();
+    const text = this.pendingText ?? '';
+    this.pendingText = null;
+    const usage = usageOfAssistant(message);
+    // A delivered terminal stop is the new turn's own boundary; from here the
+    // `result` gate is `sawTerminalStop` again.
+    if (!this.suppress) this.ignoreResults = false;
+    this.deliver(usage ? { kind: 'text', text, usage } : { kind: 'text', text });
   }
 
   private armClosed(closed: { tools: { id: string; name: string; input: unknown }[]; text: string | null } | null): void {
@@ -791,20 +872,34 @@ class SdkBridgeSession implements BridgeSession {
       this.batch.take();
       return;
     }
+    // Once a terminal stop has answered a step, `result` is bookkeeping (usage,
+    // cost, a late error for a turn already delivered). It must never answer a
+    // later request with an older turn's text or failure. The same holds for a
+    // result that follows an interrupt but precedes the next terminal stop.
+    if (this.sawTerminalStop || this.ignoreResults) {
+      this.pendingText = null;
+      this.batch.take();
+      return;
+    }
     const errored = message.subtype !== 'success' || message.is_error === true;
     if (errored) {
+      // An error can only fail a step that has not been answered yet. A
+      // `result` arriving while idle belongs to a turn whose answer is gone.
+      if (this.stepAnswered || !this.waiter) return;
       const errors = Array.isArray(message.errors) ? message.errors.map(String).join('; ') : '';
       this.fail(new Error(errors || (typeof message.error_message === 'string' ? message.error_message : 'qodercli step failed')));
       return;
     }
-    // A turn can end without stop_reason on the last tool block. Close the
-    // batch before deciding whether the text is the step.
+    if (this.stepAnswered || !this.waiter) {
+      this.pendingText = null;
+      this.batch.take();
+      return;
+    }
+    // No terminal stop has ever ended a turn on this CLI: the result frame is
+    // the only step boundary there is.
     this.armClosed(this.batch.take());
-    // A builtin the deny list missed (mcp_list) is executed by the CLI itself.
-    // No client handler enters, so the final assistant text is the step. A call
-    // already handed to the harness stays parked until its result comes back.
     if (this.latch.pendingIds().length > 0) return;
-    if (!this.latch.abandonUnstarted()) return;
+    this.latch.dropTurnState(new Error('the turn ended before this tool call was answered'));
     const fallback = typeof message.result === 'string' ? message.result : '';
     const text = this.pendingText ?? fallback;
     this.pendingText = null;
@@ -819,6 +914,10 @@ class SdkBridgeSession implements BridgeSession {
       this.buffered = null;
       return Promise.resolve(step);
     }
+    this.stepAnswered = false;
+    // A step that starts after an interrupt is a new turn; the cancelled
+    // turn's late frames no longer have a step to belong to.
+    this.suppress = false;
     const waiter = defer<BridgeStep>();
     this.waiter = waiter;
     return waiter.promise;
@@ -826,6 +925,7 @@ class SdkBridgeSession implements BridgeSession {
 
   private deliver(step: BridgeStep): void {
     if (this.suppress) return;
+    this.stepAnswered = true;
     if (this.waiter) {
       const waiter = this.waiter;
       this.waiter = null;

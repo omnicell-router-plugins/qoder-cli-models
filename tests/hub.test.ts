@@ -458,6 +458,39 @@ describe('SessionHub', () => {
     assert.equal(log.filter((line) => line.startsWith('open:')).length, 2);
     assert.match(log.at(-1) ?? '', /try again/);
   });
+
+  it('abandons a silent step and opens a fresh session for the next request', async () => {
+    const log: string[] = [];
+    let opened = 0;
+    const hub = new SessionHub({
+      async open(spec) {
+        opened += 1;
+        if (opened === 1) {
+          const session = new HangingSession(log);
+          return { session, first: session.pushUser(spec.firstUser) };
+        }
+        const session = new TextSession(log);
+        return { session, first: session.pushUser(spec.firstUser) };
+      },
+    }, () => ({ cwd: 'C:\\work', timeoutMs: 1000, stepIdleMs: 40 }));
+    // The watchdog timers are unref'd so they never keep the gateway alive on
+    // their own; in production the HTTP server does. A ref'd timer plays that
+    // role here so the watchdog actually gets to fire under the test runner.
+    const keepAlive = setInterval(() => undefined, 10);
+    try {
+      await assert.rejects(
+        hub.handle('sess-silent', [{ role: 'user', content: 'go' }], [], 'm'),
+        /sent nothing for 40ms/,
+      );
+      // The wedged query is released so the next request does not queue behind it.
+      assert.ok(log.includes('close'));
+      const step = await hub.handle('sess-silent', [{ role: 'user', content: 'again' }], [], 'm');
+      assert.equal(step.kind, 'text');
+      assert.equal(opened, 2);
+    } finally {
+      clearInterval(keepAlive);
+    }
+  });
 });
 
 function opener(log: string[], stamped?: string): SessionOpener {
@@ -500,6 +533,17 @@ class FakeSession implements BridgeSession {
     return { kind: 'text', text: 'done' };
   }
   interrupt(): void {}
+  async close(): Promise<void> { this.log.push('close'); }
+}
+
+/** A query that accepts a turn and then never emits a frame — the wedged shape. */
+class HangingSession implements BridgeSession {
+  constructor(private readonly log: string[]) {}
+  pendingIds(): string[] { return []; }
+  setDeltaListener(): void {}
+  pushUser(_content: BridgeContent): Promise<BridgeStep> { return new Promise(() => undefined); }
+  settleTools(): Promise<BridgeStep> { return new Promise(() => undefined); }
+  interrupt(): void { this.log.push('interrupt'); }
   async close(): Promise<void> { this.log.push('close'); }
 }
 

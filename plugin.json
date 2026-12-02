@@ -1,7 +1,7 @@
 {
   "id": "qoder-cli-models",
   "name": "Qoder CLI",
-  "version": "0.8.1",
+  "version": "0.8.3",
   "apiVersion": 2,
   "type": "model-service",
   "state": ["plugins/qoder-cli-auth.json", "plugins/qoder-cli-models-sessions.json"],
@@ -13,6 +13,22 @@
     "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login — or a browser sign-in from the console, or a pasted access token, several of them if you like. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire."
   },
   "changelog": [
+    {
+      "version": "0.8.3",
+      "date": "2026-12-02",
+      "notes": {
+        "zh-CN": "- 浏览器登录完成后，新的凭证行默认以账号名命名，而不是「未命名」：轮询拿到设备令牌后，以该令牌 `Authorization: Bearer` 读取一次 `/api/v1/userinfo`，取账号显示名 `name`；没有则退回 `email`。`username`/`id` 是 UUID 形态的标识或不可读的手柄，不作为名称。\n- 名称仅用于**新建**行：核心只在新建凭证时采纳它，已存在的行（包括运维手动改过或清空过的名称）与固定机器登录行都不会被覆盖；同一 token 重复登录按摘要命中已有行时也会保留原名称。名称做空白归一化并截断到凭证库的 80 字符上限。\n- 读资料是尽力而为：网络失败、非 2xx、响应体异常都只让名称为空，登录本身照常成功。它和登录轮询走同一格出站开关。\n- 轮询增加单飞保护：控制台定时器不等待上一次应答，而读取资料又增加了一段窗口，期间的重复轮询现在复用同一个进行中的请求与同一个完成结果，不再误报「没有进行中的登录会话」或重复向厂商索取资料。",
+        "en-US": "- A finished browser sign-in now seeds a new credential row with the account's name instead of leaving it unnamed: once the device token is issued, the plugin reads `/api/v1/userinfo` once with that token as `Authorization: Bearer` and takes the display `name`, falling back to `email`. `username`/`id` are UUID-shaped identifiers or opaque handles and are never used as the name.\n- The name only seeds a NEW row: core adopts it when creating the credential, while an existing row (including one an operator renamed or cleared) and the fixed machine-login row are left untouched; a re-login deduped onto an existing row by token digest also keeps that row's name. The label is whitespace-normalized and capped at the credential store's 80-character limit.\n- The profile read is best-effort: a network error, non-2xx, or malformed body simply leaves the name empty and the sign-in still succeeds. It rides the same outbound-leg switch as the poll.\n- The poll gained single-flight protection: the console's timer does not await the previous answer, and the profile read widens that window — overlapping polls now share one in-flight request and one completed result, so they no longer report \"no web-login session in flight\" or ask the vendor for the profile twice."
+      }
+    },
+    {
+      "version": "0.8.2",
+      "date": "2026-12-02",
+      "notes": {
+        "zh-CN": "- 修会话卡死（根因在等错了信号）：此前一步的完成只等 SDK 的 `result` 帧，`result` 一旦丢失，该请求以及同一会话后面排队的每个请求都会永远等下去，客户端只能新开会话。现在以 assistant 快照自带的 `stop_reason` 为权威终点——`end_turn` / `max_tokens` / `stop_sequence` / `refusal` 一到就交付这一步，并直接复用同一快照里的 usage；`pause_turn` 与 `tool_use` 不算终结，继续等模型。\n- SDK 的 `result` 帧降级为记账（用量/费用）：会话一旦出现过终结帧，迟到的 `result` 既不会把上一轮的正文当成下一轮的答案，也不会让队列继续等待；只有完全不发终结帧的旧版 CLI 才退回用 `result` 正文作答。判定按会话能力而不是按帧计数，丢一帧不会让归属永久错位。交付不再依赖任何定时器。\n- 步骤超时改为「无进展超时」：每收到一个 SDK 帧就续期，3 分钟没有任何帧就中断并丢弃该实时会话（持久化的 Qoder 会话 id 仍保留，下一条消息按客户端转录重建），不再靠 60 分钟的单步上限兜底。\n- 中断/放弃回合仍然可靠：客户端 Esc/stop 或插入新消息时，未回答的工具调用会使实时会话被丢弃并按客户端转录重建；回合结束时残留的工具槽位以错误结果释放，客户端从未收到的工具处理器被显式拒绝，不再留下永远挂起的 promise。中断后、下一个终结帧之前的迟到 `result` 一律视为记账，不会回答下一条请求。\n- 新增回归测试：完全没有 `result`、`result` 在下一轮开始后才到、只有 `result`、`pause_turn`、工具步与正文步各只交付一次、错误只失败尚未作答的步骤、中断后的迟到结果，以及无进展超时会话被丢弃、下一条请求重开。",
+        "en-US": "- Fix a wedged session (the root cause was waiting on the wrong signal): a step used to complete only on the SDK's `result` frame. Once `result` was lost, that request — and every request queued behind it on the same session — waited forever and the client had to start a new session. The assistant snapshot's own `stop_reason` is now the authoritative boundary — `end_turn` / `max_tokens` / `stop_sequence` / `refusal` answer the step as soon as they arrive, carrying the usage from the same snapshot; `pause_turn` and `tool_use` are not terminal and still wait for the model.\n- The SDK's `result` frame is demoted to bookkeeping (usage/cost): once a session has seen a terminal stop, a late `result` can neither answer the next request with the previous turn's text nor keep the queue waiting. Only an older CLI that emits no terminal frame falls back to the `result` text. The gate is a session-scoped fact rather than a per-frame counter, so one lost frame cannot desynchronise attribution permanently. Delivery no longer depends on any timer.\n- The per-step timeout is now an INACTIVITY timeout: every SDK frame renews it, and 3 minutes without a frame interrupts and drops the live query (the persisted Qoder id stays; the next message rebuilds from the client transcript). No longer relies on the 60-minute single-step cap.\n- Interrupted/abandoned turns still hold: when the client presses Esc/stop or interjects, unanswered tool calls make the live query be discarded and rebuilt from the client transcript; leftover tool slots at turn end are released with an error and handlers the client never received are rejected explicitly, so no permanently pending promise is left behind. A late `result` after an interrupt and before the next terminal stop is treated as bookkeeping and cannot answer the next request.\n- Added regression tests: no `result` at all, a `result` arriving after the next turn started, result-only, `pause_turn`, tool and text steps delivered exactly once each, errors failing only the unanswered step, a late result after an interrupt, and the inactivity watchdog dropping the query so the next request reopens."
+      }
+    },
     {
       "version": "0.8.1",
       "date": "2026-12-01",

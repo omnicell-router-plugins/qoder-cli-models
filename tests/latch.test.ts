@@ -131,6 +131,19 @@ describe('ToolLatch', () => {
     assert.throws(() => latch.settle('nope', 'x', false), BridgeInputError);
   });
 
+  it('releases every leftover when the turn is over so the step can be delivered', async () => {
+    const latch = new ToolLatch();
+    const armed = latch.call('echo');
+    latch.arm([{ id: 'tu_echo', name: 'echo', input: {} }, { id: 'tu_lost', name: 'read', input: {} }], null, new Set(['read']));
+    latch.settle('tu_lost', 'late', false);
+    const stray = latch.call('never-announced');
+    latch.dropTurnState(new Error('turn over'));
+    assert.equal((await armed).isError, true);
+    assert.equal((await stray).isError, true);
+    assert.deepEqual(latch.pendingIds(), []);
+    assert.equal(latch.abandonUnstarted(), true);
+  });
+
   it('fails handlers that have not been handed to the client and leaves nothing pending', async () => {
     const latch = new ToolLatch();
     const pending = latch.call('bash');

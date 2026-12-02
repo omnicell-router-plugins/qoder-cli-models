@@ -57,6 +57,13 @@ export interface BridgeSession {
   pendingIds(): string[];
   /** Receives partial text while the current step is running. `null` detaches it. */
   setDeltaListener(listener: ((delta: StepDelta) => void) | null): void;
+  /**
+   * Receives a heartbeat for every SDK frame in the current step. The hub uses
+   * it to tell a long turn that is still working from a wedged one: a session
+   * that has sent nothing for a while will never answer, so the step is
+   * abandoned instead of being awaited for the full provider timeout.
+   */
+  setProgressListener?(listener: (() => void) | null): void;
   pushUser(content: BridgeContent): Promise<BridgeStep>;
   settleTools(results: ToolResultInput[]): Promise<BridgeStep>;
   /** Drop the in-flight model wait. Parked tool handlers stay open for the client. */
