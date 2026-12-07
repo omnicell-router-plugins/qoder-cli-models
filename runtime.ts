@@ -109,8 +109,8 @@ interface DaemonEntry {
   /** Single-flight re-ask, so concurrent requests switch the login once. */
   refreshing?: Promise<void>;
   /**
-   * Outbound leg this daemon was started on (`undefined` = direct). Part of the cache
-   * KEY, so moving the operator's split starts a daemon on the new leg instead of
+   * Outbound egress this daemon was started on (`undefined` = direct). Part of the cache
+   * KEY, so moving the operator's split starts a daemon on the new egress instead of
    * reusing one that dials the old one.
    */
   readonly proxy?: string;
@@ -128,7 +128,7 @@ interface DaemonEntry {
 export interface DaemonSource {
   cliFor: (region: BridgeRegion, explicitCli?: string) => string | undefined;
   /**
-   * Start a daemon. `proxy` is the operator's outbound leg for this region, read from
+   * Start a daemon. `proxy` is the operator's outbound egress for this region, read from
    * `host.egressProxyFor` (ADR-0022): `undefined` = direct, a URL = dial through it. A
    * child process does its own networking, so this option is the ONLY way the split
    * reaches it.
@@ -154,7 +154,7 @@ const sdkSource: DaemonSource = {
     // `CONNECT <vendor-host>:443`).
     ...(proxy ? { proxy } : {}),
     // A child inherits this process's environment, and a stray `HTTP_PROXY` /
-    // `NO_PROXY` would silently override — or exempt — the leg the operator chose.
+    // `NO_PROXY` would silently override — or exempt — the egress the operator chose.
     // Clearing them makes the handshake option the single source, and matches the
     // fact that core itself never sets these variables.
     env: { HTTP_PROXY: undefined, HTTPS_PROXY: undefined, http_proxy: undefined, https_proxy: undefined, NO_PROXY: undefined, no_proxy: undefined },
@@ -205,9 +205,9 @@ export class DaemonCache {
       throw new Error('qoderclicn was not found. Install the China CLI under ~/.qoder-cn/bin/qoderclicn/, or set cliPathCn / QODERCLICN_PATH.');
     }
     const credential = credentialFor(region, secret);
-    // One daemon per binary, credential AND outbound leg. International and China, one
+    // One daemon per binary, credential AND outbound egress. International and China, one
     // account and the next, and two proxy settings never share a CLI process — a child
-    // process cannot change where it dials after it starts, so the leg is part of the
+    // process cannot change where it dials after it starts, so the egress is part of the
     // identity or a split change would silently keep using the old one.
     const key = `${region}:${cli ?? 'sdk-default'}:${credential.id}:${proxy ?? 'direct'}`;
     const existing = this.entries.get(key);
@@ -379,7 +379,7 @@ export class DaemonCache {
   /** Restart on the same binary and credential. A failed start leaves the old daemon and the old stamp in place. */
   private async replace(entry: DaemonEntry, stamp: string): Promise<void> {
     const stale = entry.daemon;
-    // Same outbound leg as the daemon being replaced: a restart is about the LOGIN,
+    // Same outbound egress as the daemon being replaced: a restart is about the LOGIN,
     // not the egress, so it must not silently fall back to direct.
     const fresh = await this.startEntry(entry.region, entry.cli, entry.credential, entry.proxy);
     entry.daemon = fresh.daemon;

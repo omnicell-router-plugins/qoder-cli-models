@@ -28,8 +28,8 @@ interface Slot {
   account?: string;
   /** Which credential door opened this query; a switch releases its own door only. */
   door: string;
-  /** Outbound leg this query opened under (`undefined` = direct). A child cannot
-   *  re-dial, so a changed leg releases the query exactly like a changed account. */
+  /** Outbound egress this query opened under (`undefined` = direct). A child cannot
+   *  re-dial, so a changed egress releases the query exactly like a changed account. */
   proxy?: string;
   session: BridgeSession;
   lastUsed: number;
@@ -44,9 +44,9 @@ export interface HubOptions {
   region?: BridgeRegion;
   cliPath?: string;
   /**
-   * The operator's outbound leg for this region, read from `host.egressProxyFor`:
+   * The operator's outbound egress for this region, read from `host.egressProxyFor`:
    * `undefined` = direct. A CLI child dials where it was started, so this is read at
-   * OPEN time; changing the split starts a daemon on the new leg (the cache key
+   * OPEN time; changing the split starts a daemon on the new egress (the cache key
    * includes it) and releases the query that was opened under the old one.
    */
   proxy?: string;
@@ -158,11 +158,11 @@ export class SessionHub {
       slot = undefined;
     }
 
-    // The outbound leg changed for the same reason and with the same consequence: a
-    // CLI child dials the leg it was started on and cannot be redirected, so a query
+    // The outbound egress changed for the same reason and with the same consequence: a
+    // CLI child dials the egress it was started on and cannot be redirected, so a query
     // opened under another proxy would keep using it. Same treatment as an account
     // change — release the live query, keep the persisted id (a transcript is not
-    // bound to an egress), and the next open starts on the new leg.
+    // bound to an egress), and the next open starts on the new egress.
     const proxy = this.options().proxy;
     if (slot && slot.proxy !== proxy) {
       await this.dropSlot(key, slot);

@@ -24,7 +24,7 @@ const DAEMON_REAP_INTERVAL_MS = 60_000;
  * The split (`proxy.includes` / `excludes`) is matched against a TARGET, so the
  * plugin must name one. This is the vendor's own inference origin — the same host
  * `qoder-models` sends `/algo` traffic to — and it is only ever used to ASK the split
- * which leg applies; nothing is dialled here (the CLI owns that transport).
+ * which egress applies; nothing is dialled here (the CLI owns that transport).
  */
 const INTL_PROXY_TARGET = 'https://api2.qoder.sh';
 const CN_PROXY_TARGET = 'https://gateway.qoder.com.cn';
@@ -92,12 +92,12 @@ export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {
   setDeviceTokenSource((region, secret) => resolveDeviceToken(region, secret));
   setSignInTokenProbe((region, secret) => isKnownSignInToken(host.ocrHome(), region, secret));
   /**
-   * The operator's outbound leg for this region, read through the ONE egress seam.
+   * The operator's outbound egress for this region, read through the ONE egress seam.
    *
    * `egressProxyFor` is the contract for exactly this case (ADR-0022: "for a caller the
-   * core cannot dial for — a vendor daemon the plugin spawns — the leg as FACTS so the
+   * core cannot dial for — a vendor daemon the plugin spawns — the egress as FACTS so the
    * plugin can point it at the operator's proxy itself"). It runs the same resolver as
-   * `host.fetch`, so this leg can never disagree with the one a plain call would take.
+   * `host.fetch`, so this egress can never disagree with the one a plain call would take.
    *
    * `url` may embed `user:pass@`; ADR-0022 §3 records that combination as UNSUPPORTED
    * (a child process OCR does not own would hold the secret outside the ADR-0006
@@ -111,7 +111,7 @@ export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {
    * every dial this plugin makes — including the ones its CLI child owns, which
    * the core can never redirect.
    *
-   * Read per call, like the account: the switch hot-applies, and the leg is part
+   * Read per call, like the account: the switch hot-applies, and the egress is part
    * of the daemon cache identity.
    */
   const egressMode = (): PluginEgressMode => {
@@ -129,10 +129,10 @@ export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {
    * `proxyFor` above projects it to a dialable URL, which is all the child
    * needs; a probe has to answer "did my split apply" — and `undefined` cannot
    * distinguish "the proxy is off" from "my rule does not name me". Reading the
-   * verdict (not a second resolver) keeps the reported leg identical to the one
+   * verdict (not a second resolver) keeps the reported egress identical to the one
    * the CLI child dials.
    */
-  const legFor = (region: BridgeRegion, provider: string): { mode: 'direct' | 'proxy'; origin?: string } => {
+  const egressFor = (region: BridgeRegion, provider: string): { mode: 'direct' | 'proxy'; origin?: string } => {
     const target = region === 'cn' ? CN_PROXY_TARGET : INTL_PROXY_TARGET;
     const verdict = host.egressProxyFor(target, { provider }, egressMode());
     return verdict.mode === 'proxy' ? { mode: 'proxy', origin: verdict.origin } : { mode: 'direct' };
@@ -150,7 +150,7 @@ export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {
     const provider = region === 'cn' ? 'qoder-cli-cn' : 'qoder-cli';
     const hub = new SessionHub(sdkOpener(), () => {
       // Read per step, like the account: the split hot-applies, and the daemon cache
-      // keys on the leg, so an open after a split change lands on the new one.
+      // keys on the egress, so an open after a split change lands on the new one.
       const proxy = proxyFor(region, provider);
       return {
         ...optionsFor(region),
@@ -183,7 +183,7 @@ export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {
       // Core resolves the active credential for a pull: a provider authorized only
       // in the console has no terminal login, and without the key its own catalog
       // could never be filled. The pull is a REAL upstream call, so it dials on the
-      // operator's leg like every other one.
+      // operator's egress like every other one.
       const provider = id;
       return pullBridgeModels(host, () => listDaemonModels(region, optionsFor(region).cliPath, opts.apiKey, proxyFor(region, provider)), id, opts);
     },
@@ -191,11 +191,11 @@ export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {
       const started = Date.now();
       const region = regionOf(opts.provider);
       const provider = opts.provider ?? (region === 'cn' ? 'qoder-cli-cn' : 'qoder-cli');
-      // The leg this probe will actually take: the daemon it lists models from
+      // The egress this probe will actually take: the daemon it lists models from
       // is started on exactly this verdict, so reporting it describes the dial
       // rather than guessing one.
-      const leg = legFor(region, provider);
-      const stamp = leg.mode === 'proxy' ? { egress: 'proxy' as const, egressProxy: leg.origin } : { egress: 'direct' as const };
+      const verdict = egressFor(region, provider);
+      const stamp = verdict.mode === 'proxy' ? { egress: 'proxy' as const, egressProxy: verdict.origin } : { egress: 'direct' as const };
       try {
         await listDaemonModels(region, optionsFor(region).cliPath, opts.apiKey, proxyFor(region, provider));
         return { ok: true, kind: region === 'cn' ? 'qoderclicn-auth' : 'qodercli-auth', model: opts.model, latencyMs: Date.now() - started, ...stamp };
@@ -246,7 +246,7 @@ export function createPlugin(host: ModelServicePluginHost): ModelServicePlugin {
       const region = regionOf(ctx.providerId);
       return checkCliQuota(ctx, region, async () => {
         // The quota read is a real upstream call through the CLI, so it dials on the
-        // operator's leg too.
+        // operator's egress too.
         const proxy = proxyFor(region, ctx.providerId);
         const entry = await ensureDaemon(region, optionsFor(region).cliPath, ctx.key, proxy);
         // `auth()` answers false for a machine with no login, and THROWS for a token

@@ -1,6 +1,6 @@
 // The probe's egress stamp for a DAEMON-backed plugin (ADR-0022).
 //
-// This plugin cannot use `host.fetch` — the CLI child dials itself — so the leg
+// This plugin cannot use `host.fetch` — the CLI child dials itself — so the egress
 // reaches the console ONLY if the probe reports the verdict it started the
 // daemon on. Two silent bugs this pins:
 //   1. reporting nothing (`—`), which reads as "no answer" for the one question
@@ -63,7 +63,7 @@ const probeWith = async (verdict: Verdict, config: Record<string, unknown> = {},
   return plugin.probe!({ provider: 'qoder-cli-cn', model: 'auto', apiKey: '', baseURL: 'http://127.0.0.1' });
 };
 
-describe('the probe reports the leg the daemon is started on', () => {
+describe('the probe reports the egress the daemon is started on', () => {
   it('a proxied verdict rides the reply with its REDACTED origin', async () => {
     const result = await probeWith({ mode: 'proxy', url: 'http://user:pw@127.0.0.1:7891', origin: 'http://127.0.0.1:7891', reason: 'include' });
     assert.equal(result.egress, 'proxy');
@@ -78,8 +78,8 @@ describe('the probe reports the leg the daemon is started on', () => {
     assert.equal(result.egressProxy, undefined);
   });
 
-  it('a FAILED probe still states which leg it failed on', async () => {
-    // Both branches must carry the stamp: a red verdict whose leg is missing
+  it('a FAILED probe still states which egress it failed on', async () => {
+    // Both branches must carry the stamp: a red verdict whose egress is missing
     // sends the operator to check the key when the real cause is the egress.
     const result = await probeWith({ mode: 'proxy', url: 'http://127.0.0.1:7891', origin: 'http://127.0.0.1:7891', reason: 'include' });
     assert.equal(result.ok, false);
@@ -90,7 +90,7 @@ describe('the probe reports the leg the daemon is started on', () => {
   it('the console switch is passed through to the egress seam', async () => {
     // Without this the setting would be stored and never read — the operator
     // would flip it and watch nothing change, because inference, pulls, sign-in
-    // and quota all resolve their leg HERE. The probe asks the seam more than
+    // and quota all resolve their egress HERE. The probe asks the seam more than
     // once (the reported stamp and the daemon's dial), so every answer must
     // carry the setting, not just the first.
     const seen: PluginEgressMode[] = [];
@@ -107,6 +107,6 @@ describe('the probe reports the leg the daemon is started on', () => {
     assert.ok(seen.every((m) => m === 'inherit'), `omitted switch = inherit: ${seen.join(',')}`);
     const junk: PluginEgressMode[] = [];
     await probeWith({ mode: 'direct', reason: 'unlisted' }, { egress: 'proxy-ish' }, junk);
-    assert.ok(junk.every((m) => m === 'inherit'), 'an unrecognized value must never be forwarded as a leg');
+    assert.ok(junk.every((m) => m === 'inherit'), 'an unrecognized value must never be forwarded as an egress');
   });
 });

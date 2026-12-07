@@ -47,10 +47,10 @@ const DEVICE_FLOW_TIMEOUT_MS = 5 * 60_000;
 const DEVICE_REQUEST_TIMEOUT_MS = 20_000;
 
 /**
- * This package's outbound-leg switch, as the console stores it (ADR-0022
+ * This package's outbound-egress switch, as the console stores it (ADR-0022
  * amendment — core injects the `egress` row into every package that owns
  * traffic). The sign-in dials below are the only requests this package makes
- * in process (the CLI child owns inference), and they belong on the same leg
+ * in process (the CLI child owns inference), and they belong on the same egress
  * as the operator chose for everything else, so the switch is threaded through
  * both of them rather than the split alone deciding.
  */

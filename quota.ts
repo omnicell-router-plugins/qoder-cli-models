@@ -29,7 +29,7 @@ export interface CliQuotaRead {
   error?: unknown;
 }
 
-interface PoolLegs {
+interface PoolWindow {
   used: number | null;
   total: number | null;
   remaining: number | null;
@@ -52,8 +52,8 @@ function epochMs(value: unknown): number | null {
  * decide the third; `percentage` is only a fallback. `total = 0` and not
  * exceeded means no stated cap.
  */
-function poolWindow(name: string, nameCode: string | undefined, legs: PoolLegs, resetAt: number | null, exceeded: boolean): QuotaWindow | undefined {
-  const { used, total, remaining, percentage } = legs;
+function poolWindow(name: string, nameCode: string | undefined, window: PoolWindow, resetAt: number | null, exceeded: boolean): QuotaWindow | undefined {
+  const { used, total, remaining, percentage } = window;
   if (used === null && total === null && remaining === null && percentage === null) return undefined;
   const cap = total ?? (used !== null && remaining !== null ? used + remaining : null);
   const spent = used ?? (cap !== null && remaining !== null ? cap - remaining : null);

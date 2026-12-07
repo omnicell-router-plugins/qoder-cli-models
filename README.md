@@ -36,17 +36,17 @@ A developer install of the SDK should set `QODER_SKIP_DOWNLOAD=1` when the CLI i
 
 ## Proxy
 
-The CLI dials its own transport, so this plugin does not (and cannot) route its traffic through `host.fetch`. It reads the operator's leg from the one egress seam instead — `host.egressProxyFor(target, { provider }, mode)` (ADR-0022) — and hands `verdict.url` to `startDaemon({ proxy })`; a `direct` verdict becomes `undefined`, which is the daemon option for "no proxy". Nothing else is needed: it is the same resolver `host.fetch` runs, so the leg this plugin reports can never disagree with the one an ordinary call would take.
+The CLI dials its own transport, so this plugin does not (and cannot) route its traffic through `host.fetch`. It reads the operator's egress from the one egress seam instead — `host.egressProxyFor(target, { provider }, mode)` (ADR-0022) — and hands `verdict.url` to `startDaemon({ proxy })`; a `direct` verdict becomes `undefined`, which is the daemon option for "no proxy". Nothing else is needed: it is the same resolver `host.fetch` runs, so the egress this plugin reports can never disagree with the one an ordinary call would take.
 
 `mode` is this plugin's own setting: core injects an `egress: follow | proxy | direct` row into every model-service package's settings drawer (ADR-0022 amendment), and the plugin passes `host.config().egress` through. **Follow** (the untouched default) leaves the decision to the provider/model split exactly as before; **proxy** forces the operator's outbound proxy even when no `include` names this provider; **direct** forces a direct dial. A forced proxy with no usable endpoint is refused (502 `outbound_egress_refused`), never silently sent out direct. Loopback stays direct in every mode.
 
-The daemon cache keys on the resolved leg, so switching the setting starts the next daemon on the new one.
+The daemon cache keys on the resolved egress, so switching the setting starts the next daemon on the new one.
 
 Three consequences follow from the child owning its socket:
 
-- **The leg is part of the daemon's identity.** A child cannot be re-dialled, so a changed split starts a daemon on the new leg rather than reusing one that still points at the old one.
+- **The egress is part of the daemon's identity.** A child cannot be re-dialled, so a changed split starts a daemon on the new egress rather than reusing one that still points at the old one.
 - **A live session is released when the split moves.** Same treatment an account switch gets, and for the same reason; the persisted Qoder session id survives, because a transcript is not bound to an egress.
-- **A login restart keeps the leg.** That is about the credential, never the egress.
+- **A login restart keeps the egress.** That is about the credential, never the egress.
 
 `url` carries userinfo by contract. ADR-0022 §3 records "a credential-bearing proxy URL written into a process OCR does not own" as an UNSUPPORTED combination — the secret would then live outside the ADR-0006 lifecycle — rather than something core polices; credential-free endpoints (`mihomo`'s loopback mixed port, a `manual` URL on `127.0.0.1`) are the normal case.
 

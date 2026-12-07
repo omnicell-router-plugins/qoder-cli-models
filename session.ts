@@ -84,7 +84,7 @@ export interface OpenSpec {
    */
   credential?: string;
   /**
-   * The operator's outbound leg for this region, read from `host.egressProxyFor`:
+   * The operator's outbound egress for this region, read from `host.egressProxyFor`:
    * `undefined` = direct. A CLI child cannot change where it dials after it starts, so
    * this has to reach the daemon at open time.
    */

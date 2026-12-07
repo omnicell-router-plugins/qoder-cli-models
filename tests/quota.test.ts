@@ -4,7 +4,7 @@ import { checkCliQuota, quotaFromUsage } from '../quota.js';
 import { credentialFor } from '../credential.js';
 
 describe('CLI quota', () => {
-  it('derives remaining from the credit legs and skips an unavailable org package', () => {
+  it('derives remaining from the credit windows and skips an unavailable org package', () => {
     const parsed = quotaFromUsage({
       userQuota: { total: 2310, used: 4, remaining: 2306, percentage: 1 },
       orgResourcePackage: { available: false, used: 0, cap: -1, remaining: 0 },
