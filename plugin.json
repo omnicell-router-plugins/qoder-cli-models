@@ -1,7 +1,7 @@
 {
   "id": "qoder-cli-models",
   "name": "Qoder CLI",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "apiVersion": 2,
   "type": "model-service",
   "state": ["plugins/qoder-cli-auth.json", "plugins/qoder-cli-models-sessions.json"],
@@ -13,6 +13,14 @@
     "en-US": "One-step inference through the official Agent SDK and this machine's existing qodercli (international) or qoderclicn (China) login — or a browser sign-in from the console, or a pasted access token, several of them if you like. The harness that calls OCR (Claude Code, Codex, Cursor, OpenCode, Pi, and the rest) owns the agent loop, tools, skills, and MCP. Qoder returns text or tool calls, and tool names go back as that harness declared them. Each edition has its own daemon and login. No private /algo wire."
   },
   "changelog": [
+    {
+      "version": "0.8.4",
+      "date": "2026-12-29",
+      "notes": {
+        "zh-CN": "- 模型显示名追加厂商的倍率：拉取模型时 `name` 写成 `显示名 (×0.1)`（倍率来自守护进程行的 `priceFactor`，保留原有小数写法），控制台和客户端选择模型时一眼可见计费倍率。只改显示名，路由仍按模型 id，不受影响。\n- 已拉取过的模型在同一次拉取中回填：当前名称仍是厂商原始显示名（或旧倍率后缀）时补上/刷新后缀，倍率变化会跟着更新；运维手动改过的名称保持不动。`dryRun` 与结果里的 `renamed` 报告回填数量；清理旧 `disabled` 与改名合并为同一次写入，互不覆盖。",
+        "en-US": "- Append the vendor's credit multiplier to the model display name: pulls write `name` as `Display Name (×0.1)` (the multiplier comes from the daemon row's `priceFactor`, keeping its decimal spelling), so the console and client model pickers show the billing multiplier at a glance. Only the display name changes; routing still keys on the model id and is unaffected.\n- Already-pulled models are backfilled during the same pull: when the current name is still the vendor's display name (or an older multiplier suffix) the suffix is added or refreshed, following a changed factor; an operator-renamed label is left untouched. `dryRun` and the result report the backfill count as `renamed`; clearing a stale `disabled` and renaming are merged into a single write so neither reverts the other."
+      }
+    },
     {
       "version": "0.8.3",
       "date": "2026-12-02",

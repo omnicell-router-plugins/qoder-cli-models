@@ -42,10 +42,48 @@ export function dedupeModelInfos(rows: BridgeModelInfo[]): BridgeModelInfo[] {
   return [...byId.values()];
 }
 
+/** A usable credit multiplier (`priceFactor`) stated by the daemon row. */
+function priceFactorOf(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+/**
+ * The row's display label, with the credit multiplier appended (`Flash (×0.1)`)
+ * so the console and client model pickers show what a model costs in credits
+ * at a glance. The suffix lives on the display name only — the wire routes by
+ * model id, never by the display label.
+ */
+export function bridgeModelName(row: Pick<BridgeModelInfo, 'displayName' | 'priceFactor'>): string | undefined {
+  const base = row.displayName?.trim();
+  if (!base) return undefined;
+  const factor = priceFactorOf(row.priceFactor);
+  return factor === undefined ? base : `${base} (×${factor})`;
+}
+
+/**
+ * The name an ALREADY-pulled def should carry now, or undefined when it must
+ * stay untouched. Only the vendor's own display name (bare, or suffixed by an
+ * earlier pull — so a factor change refreshes the suffix) is rewritten; an
+ * operator-renamed model keeps its label.
+ */
+export function bridgeRenamedName(
+  currentName: unknown,
+  vendorDisplayName: string | undefined,
+  priceFactor: unknown,
+): string | undefined {
+  const base = (vendorDisplayName ?? '').trim();
+  const factor = priceFactorOf(priceFactor);
+  if (!base || factor === undefined || typeof currentName !== 'string') return undefined;
+  const target = `${base} (×${factor})`;
+  if (currentName === target) return undefined;
+  if (currentName === base) return target;
+  return currentName.startsWith(`${base} (×`) && currentName.endsWith(')') ? target : undefined;
+}
+
 export function modelInfoToDef(row: BridgeModelInfo): Record<string, unknown> {
   const id = modelIdOf(row);
   const caps: VendorCapabilities = { id };
-  const name = row.displayName?.trim();
+  const name = bridgeModelName(row);
   if (name) caps.name = name;
   const reasoning = reasoningOf(row);
   if (reasoning) caps.reasoning = reasoning;
@@ -124,24 +162,36 @@ export async function pullBridgeModels(
       body: { success: false, reasonCode: 'pull_unreachable', cause: err instanceof Error ? err.message : String(err) },
     };
   }
-  const models = dedupeModelInfos(rows).map((row) => modelInfoToDef(row)).filter((row) => row.id);
+  const deduped = dedupeModelInfos(rows);
+  const rowById = new Map(deduped.map((row) => [modelIdOf(row), row]));
+  const models = deduped.map((row) => modelInfoToDef(row)).filter((row) => row.id);
   const enriched = (await host.pull.enrichFromCatalog(models, id)) as Array<Record<string, unknown> & { id: string }>;
   const pattern = opts.pattern?.trim();
   const idFilter = opts.ids?.length ? new Set(opts.ids.map(String)) : undefined;
   const matched = enriched.filter(
     (row) => (!pattern || host.pull.matchesGlob(pattern, String(row.id))) && (!idFilter || idFilter.has(String(row.id))),
   );
-  const existing = host.pull.getModelDefs(id);
+  const existing = host.pull.getModelDefs(id) as Record<string, Record<string, unknown>>;
   const pullable = matched.filter((row) => !(String(row.id) in existing));
   // `disabled` on a def is legacy residue (an earlier mapping encoded the
   // account's `isEnabled` flag there; current pulls never write one). Clear it
   // on already-defined models so a stale hide cannot outlive its cause.
   // Operator hides live in the catalog override store and still win.
-  const staleHides = matched.filter((row) => (existing as Record<string, any>)[String(row.id)]?.disabled === true);
+  const staleHides = matched.filter((row) => existing[String(row.id)]?.disabled === true);
+  // Existing models pulled before the multiplier was appended get the suffix
+  // retroactively — only while the name is still the vendor's own display name
+  // (or an earlier suffix), never an operator rename.
+  const renamed = matched
+    .filter((row) => String(row.id) in existing)
+    .flatMap((row) => {
+      const raw = rowById.get(String(row.id));
+      const nextName = bridgeRenamedName(existing[String(row.id)]?.name, raw?.displayName, raw?.priceFactor);
+      return nextName ? [{ id: String(row.id), name: nextName }] : [];
+    });
   if (opts.dryRun) {
     return {
       httpStatus: 200,
-      body: { status: 'ok', live: true, matched: matched.length, pullable: pullable.length, cleared: staleHides.length, models: pullable },
+      body: { status: 'ok', live: true, matched: matched.length, pullable: pullable.length, cleared: staleHides.length, renamed: renamed.length, models: pullable },
     };
   }
   let pulled = 0;
@@ -150,13 +200,27 @@ export async function pullBridgeModels(
     if (!result.success) return { httpStatus: 400, body: result };
     pulled++;
   }
-  let cleared = 0;
+  // One write per existing model, so a row that is both renamed and un-hidden
+  // applies both edits instead of the second write reverting the first.
+  const patches = new Map<string, Record<string, unknown>>();
   for (const row of staleHides) {
-    const next = { ...((existing as Record<string, any>)[String(row.id)] ?? {}) };
+    const modelId = String(row.id);
+    const next = { ...(existing[modelId] ?? {}) };
     delete next.disabled;
-    const result = host.pull.upsertModel(id, String(row.id), next);
+    patches.set(modelId, next);
+  }
+  for (const r of renamed) {
+    patches.set(r.id, { ...(patches.get(r.id) ?? existing[r.id] ?? {}), name: r.name });
+  }
+  const hideIds = new Set(staleHides.map((row) => String(row.id)));
+  const renameIds = new Set(renamed.map((r) => r.id));
+  let cleared = 0;
+  let renamedCount = 0;
+  for (const [modelId, next] of patches) {
+    const result = host.pull.upsertModel(id, modelId, next);
     if (!result.success) return { httpStatus: 400, body: result };
-    cleared++;
+    if (hideIds.has(modelId)) cleared++;
+    if (renameIds.has(modelId)) renamedCount++;
   }
   return {
     httpStatus: 200,
@@ -167,6 +231,7 @@ export async function pullBridgeModels(
       matched: matched.length,
       pullable: pullable.length,
       cleared,
+      renamed: renamedCount,
       pulled,
       skipped: matched.length - pullable.length,
     },

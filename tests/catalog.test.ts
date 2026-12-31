@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ModelServicePluginHost } from '../../../backend/src/plugins/types.js';
-import { dedupeModelInfos, modelInfoToDef, pullBridgeModels, type BridgeModelInfo } from '../catalog.js';
+import { bridgeModelName, bridgeRenamedName, dedupeModelInfos, modelInfoToDef, pullBridgeModels, type BridgeModelInfo } from '../catalog.js';
 import { BridgeAuthError } from '../errors.js';
 
 const flash: BridgeModelInfo = {
@@ -113,18 +113,70 @@ describe('pullBridgeModels', () => {
     assert.equal(result.body.cleared, 1);
     assert.equal(result.body.pulled, 0);
     assert.deepEqual(host.written, ['qoder-cli:qmodel/flash']);
+    // The multiplier suffix is applied in the same single write.
+    assert.equal(result.body.renamed, 1);
+    assert.equal(host.writtenDefs['qmodel/flash']?.name, 'Flash (×0.1)');
+    assert.equal('disabled' in (host.writtenDefs['qmodel/flash'] ?? {}), false);
+  });
+
+  it('backfills the multiplier suffix onto an already-pulled vendor name', async () => {
+    const host = fakeHost({ 'qmodel/flash': { name: 'Flash' } });
+    const result = await pullBridgeModels(host, async () => [flash], 'qoder-cli', {});
+    assert.equal(result.body.renamed, 1);
+    assert.equal(host.writtenDefs['qmodel/flash']?.name, 'Flash (×0.1)');
+  });
+
+  it('leaves an operator-renamed model label untouched', async () => {
+    const host = fakeHost({ 'qmodel/flash': { name: 'My Flash' } });
+    const result = await pullBridgeModels(host, async () => [flash], 'qoder-cli', {});
+    assert.equal(result.body.renamed, 0);
+    assert.deepEqual(host.written, []);
+  });
+
+  it('dryRun previews the multiplier backfill as `renamed` without writing', async () => {
+    const host = fakeHost({ 'qmodel/flash': { name: 'Flash' } });
+    const result = await pullBridgeModels(host, async () => [flash], 'qoder-cli', { dryRun: true });
+    assert.equal(result.body.renamed, 1);
+    assert.equal(result.body.pullable, 0);
+    assert.deepEqual(host.written, []);
   });
 });
 
-function fakeHost(existing: Record<string, unknown>): ModelServicePluginHost & { written: string[] } {
+describe('bridgeModelName / bridgeRenamedName', () => {
+  it('appends a usable multiplier and leaves rows without one bare', () => {
+    assert.equal(bridgeModelName({ displayName: 'Flash', priceFactor: 0.1 }), 'Flash (×0.1)');
+    assert.equal(bridgeModelName({ displayName: 'Flash' }), 'Flash');
+    assert.equal(bridgeModelName({ displayName: 'Flash', priceFactor: -1 }), 'Flash');
+    assert.equal(bridgeModelName({ displayName: '  ', priceFactor: 1 }), undefined);
+  });
+
+  it('rewrites only the vendor name or an earlier suffix, and refreshes a changed factor', () => {
+    assert.equal(bridgeRenamedName('Flash', 'Flash', 0.1), 'Flash (×0.1)');
+    assert.equal(bridgeRenamedName('Flash (×0.1)', 'Flash', 0.1), undefined);
+    assert.equal(bridgeRenamedName('Flash (×0.1)', 'Flash', 0.2), 'Flash (×0.2)');
+    assert.equal(bridgeRenamedName('Custom', 'Flash', 0.1), undefined);
+    // Same-length rename whose tail after 5 chars looks like ` (×1)`.
+    assert.equal(bridgeRenamedName('Otter (×1)', 'Flash', 0.1), undefined);
+    assert.equal(bridgeRenamedName('Flashx (×1)', 'Flash', 0.1), undefined);
+    assert.equal(bridgeRenamedName('Flash', 'Flash', undefined), undefined);
+  });
+});
+
+function fakeHost(existing: Record<string, unknown>): ModelServicePluginHost & {
+  written: string[];
+  writtenDefs: Record<string, Record<string, unknown>>;
+} {
   const written: string[] = [];
+  const writtenDefs: Record<string, Record<string, unknown>> = {};
   return {
     written,
+    writtenDefs,
     pull: {
       getProviderNode: () => ({ options: {} }),
       getModelDefs: () => existing,
-      upsertModel: (_id: string, modelId: string) => {
+      upsertModel: (_id: string, modelId: string, def: Record<string, unknown>) => {
         written.push(`qoder-cli:${modelId}`);
+        writtenDefs[modelId] = def;
         return { success: true };
       },
       matchesGlob: (pattern: string, id: string) => id.includes(pattern),
@@ -136,5 +188,8 @@ function fakeHost(existing: Record<string, unknown>): ModelServicePluginHost & {
       },
       enrichFromCatalog: async (models: unknown[]) => models,
     },
-  } as unknown as ModelServicePluginHost & { written: string[] };
+  } as unknown as ModelServicePluginHost & {
+    written: string[];
+    writtenDefs: Record<string, Record<string, unknown>>;
+  };
 }
